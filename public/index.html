@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>컷</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7'/%3E%3Cpath fill='%23fff' d='M5 9h9v14H5zM18 13h9v6h-9zM15.5 5h1v22h-1z'/%3E%3C/svg%3E">
+<link rel="preload" href="/WantedSans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="empty">
+<svg hidden>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6.5 5h4v14h-4zM13.5 5h4v14h-4z" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15.5 6 9 12l6.5 6"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M8.5 6 15 12l-6.5 6"/></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24"><path d="M12 3v18M8.5 7H4v10h4.5M15.5 7H20v10h-4.5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.400L17 7"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M5 12.5a7 7 0 1 1 2.200 5.100M5 7v5.5h5.5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5 4.5 9l4 4M5 9h9a5 5 0 0 1 0 10h-3"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15.5 5 4 4-4 4M19 9h-9a5 5 0 0 0 0 10h3"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+</svg>
+
+<main id="start">
+  <div class="start-copy">
+    <h1>자를 영상을 놓으세요</h1>
+    <p>MP4, MOV, MKV, AVI, WMV, WebM 등 대부분의 영상을 열 수 있어요.</p>
+    <button class="btn primary big" data-act="open">파일 고르기</button>
+  </div>
+  <div class="film" aria-hidden="true"><i></i></div>
+</main>
+
+<div id="app">
+  <header>
+    <div class="file"><strong id="name"></strong><span id="meta"></span></div>
+    <button class="btn" data-act="keys" data-tip="단축키|?">단축키</button>
+    <button class="btn" data-act="open" data-tip="다른 영상 열기|Ctrl O">열기</button>
+    <button class="btn primary" data-act="export" id="exportBtn" data-tip="내보내기|Ctrl E">내보내기</button>
+  </header>
+
+  <section id="stage">
+    <video id="video" playsinline preload="auto"></video>
+    <img id="still" alt="" hidden>
+    <div id="cutNote" hidden>지운 부분</div>
+    <div id="prep" hidden><span></span><div class="bar"><i></i></div></div>
+  </section>
+
+  <aside id="panel" aria-label="내보내기" hidden>
+    <form id="form" autocomplete="off">
+      <div class="panel-head"><h2>내보내기</h2><button type="button" class="btn icon" data-act="closePanel" aria-label="닫기"><svg><use href="#i-x"/></svg></button></div>
+      <div class="scroll">
+        <fieldset class="scope">
+          <legend>범위</legend>
+          <label><input type="radio" name="scope" value="all"><span>전체 편집본</span><output id="lenAll"></output></label>
+          <label><input type="radio" name="scope" value="range"><span>선택한 구간만</span><output id="lenRange"></output></label>
+        </fieldset>
+        <fieldset>
+          <legend>형식</legend>
+          <div class="grid" id="formats"></div>
+        </fieldset>
+        <div class="fields">
+          <label data-for="codec"><span>코덱</span><select name="codec"></select></label>
+          <p class="note" data-for="copyNote">다시 인코딩하지 않아 화질 손실 없이 금방 끝나요. 대신 시작점이 몇 초 앞당겨질 수 있어요.</p>
+          <label data-for="height"><span>해상도</span><select name="height"></select></label>
+          <label data-for="fps"><span>프레임</span><select name="fps"></select></label>
+          <label data-for="rate"><span>크기 기준</span><select name="rate"><option value="quality">화질에 맞추기</option><option value="size">용량에 맞추기</option><option value="bitrate">비트레이트 지정</option></select></label>
+          <label data-for="quality"><span>화질</span><select name="quality"><option value="0">최고</option><option value="1">높음</option><option value="2">보통</option><option value="3">낮음</option></select></label>
+          <label data-for="sizeMB"><span>목표 용량</span><span class="unit"><input name="sizeMB" type="number" min="0.1" step="any" inputmode="decimal"><b>MB</b></span></label>
+          <label data-for="bitrate"><span>비트레이트</span><span class="unit"><input name="bitrate" type="number" min="0.1" max="200" step="any" inputmode="decimal"><b>Mbps</b></span></label>
+          <label data-for="speed"><span>인코딩</span><select name="speed"><option value="fast">빠르게</option><option value="normal">보통</option><option value="slow">느리게, 더 작은 파일</option></select></label>
+          <label data-for="audio"><span>소리 넣기</span><input type="checkbox" class="switch" name="audio"></label>
+          <label data-for="audioRate"><span>음질</span><select name="audioRate"><option value="320">320 kbps</option><option value="256">256 kbps</option><option value="192">192 kbps</option><option value="128">128 kbps</option><option value="96">96 kbps</option><option value="64">64 kbps</option></select></label>
+          <label data-for="loop"><span>반복 재생</span><input type="checkbox" class="switch" name="loop"></label>
+          <label data-for="separate"><span>조각마다 따로 저장</span><input type="checkbox" class="switch" name="separate"></label>
+          <p class="note" data-for="hdrNote">HDR 영상이에요. 어디서나 비슷하게 보이도록 일반 색(SDR)으로 바꿔 저장해요.</p>
+        </div>
+        <fieldset>
+          <legend>저장</legend>
+          <div class="fname"><input name="fname" aria-label="파일 이름" spellcheck="false"><b id="ext"></b></div>
+          <button type="button" class="where" data-act="where"><span id="dir"></span><b>바꾸기</b></button>
+        </fieldset>
+        <ul id="jobs"></ul>
+      </div>
+      <div class="panel-foot"><button class="btn primary big" id="go"></button></div>
+    </form>
+  </aside>
+
+  <section id="tools">
+    <div class="left">
+      <button class="btn" data-act="split" data-tip="재생 위치에서 나누기|S"><svg><use href="#i-split"/></svg>자르기</button>
+      <button class="btn" data-act="remove" id="removeBtn" data-tip="지우거나 되살리기|Delete"><svg><use href="#i-trash"/></svg><span>조각 지우기</span></button>
+      <button class="btn icon" data-act="undo" aria-label="되돌리기" data-tip="되돌리기|Ctrl Z"><svg><use href="#i-undo"/></svg></button>
+      <button class="btn icon" data-act="redo" aria-label="다시 하기" data-tip="다시 하기|Ctrl Shift Z"><svg><use href="#i-redo"/></svg></button>
+    </div>
+    <div class="mid">
+      <input id="now" class="time" aria-label="재생 위치" data-tip="시간을 입력해 바로 이동" spellcheck="false">
+      <button class="btn icon" data-act="stepBack" aria-label="한 프레임 뒤로" data-tip="한 프레임 뒤로|←"><svg><use href="#i-prev"/></svg></button>
+      <button class="btn play" data-act="play" aria-label="재생" data-tip="재생, 멈춤|Space"><svg><use href="#i-play" id="playIcon"/></svg></button>
+      <button class="btn icon" data-act="stepFwd" aria-label="한 프레임 앞으로" data-tip="한 프레임 앞으로|→"><svg><use href="#i-next"/></svg></button>
+      <span id="total" class="time"></span>
+    </div>
+    <div class="right">
+      <button class="btn icon" data-act="mute" aria-label="소리 끄기" data-tip="소리 끄기|M"><svg><use href="#i-vol" id="volIcon"/></svg></button>
+      <input type="range" id="volume" min="0" max="1" step="0.01" aria-label="음량">
+      <span class="gap"></span>
+      <button class="btn icon" data-act="zoomOut" aria-label="타임라인 축소" data-tip="축소|−"><svg><use href="#i-minus"/></svg></button>
+      <button class="btn" data-act="fit" data-tip="전체 보기|0">맞춤</button>
+      <button class="btn icon" data-act="zoomIn" aria-label="타임라인 확대" data-tip="확대|+"><svg><use href="#i-plus"/></svg></button>
+    </div>
+  </section>
+
+  <section id="timeline"><canvas id="cv" tabindex="0" role="slider" aria-label="타임라인"></canvas></section>
+
+  <footer>
+    <div class="range">
+      <span class="cap">구간</span>
+      <button class="btn" data-act="markIn" data-tip="재생 위치를 구간 시작으로|I">여기부터</button>
+      <button class="btn" data-act="markOut" data-tip="재생 위치를 구간 끝으로|O">여기까지</button>
+      <div class="range-edit" id="rangeEdit" hidden>
+        <label>시작<input class="time" id="rIn" spellcheck="false"></label>
+        <label>끝<input class="time" id="rOut" spellcheck="false"></label>
+        <label>길이<input class="time" id="rLen" spellcheck="false"></label>
+        <button class="btn" data-act="playRange" data-tip="구간 재생|Shift Space">구간 재생</button>
+        <button class="btn" data-act="keepRange" data-tip="구간 밖은 모두 지우기">구간만 남기기</button>
+        <button class="btn icon" data-act="clearRange" aria-label="구간 해제" data-tip="구간 해제|Esc"><svg><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+    <span id="summary"></span>
+  </footer>
+</div>
+
+<div id="drop" hidden>놓으면 열려요</div>
+<div id="loading" hidden><div><span></span><div class="bar"><i></i></div></div></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="tip" aria-hidden="true"></div>
+
+<dialog id="keys">
+  <h2>단축키</h2>
+  <dl>
+    <dt><kbd>Space</kbd></dt><dd>재생, 멈춤</dd>
+    <dt><kbd>←</kbd><kbd>→</kbd></dt><dd>한 프레임씩 이동</dd>
+    <dt><kbd>Shift</kbd><kbd>←</kbd><kbd>→</kbd></dt><dd>1초씩 이동</dd>
+    <dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>이전, 다음 자른 곳으로</dd>
+    <dt><kbd>S</kbd></dt><dd>재생 위치에서 자르기</dd>
+    <dt><kbd>Delete</kbd></dt><dd>조각이나 구간 지우기, 되살리기</dd>
+    <dt><kbd>I</kbd><kbd>O</kbd></dt><dd>구간 시작, 끝 정하기</dd>
+    <dt><kbd>Shift</kbd><kbd>Space</kbd></dt><dd>구간 재생</dd>
+    <dt><kbd>Esc</kbd></dt><dd>구간 해제</dd>
+    <dt><kbd>Ctrl</kbd><kbd>Z</kbd></dt><dd>되돌리기</dd>
+    <dt><kbd>Ctrl</kbd>휠</dt><dd>타임라인 확대, 축소</dd>
+    <dt><kbd>Ctrl</kbd><kbd>E</kbd></dt><dd>내보내기</dd>
+  </dl>
+  <form method="dialog"><button class="btn primary">닫기</button></form>
+</dialog>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

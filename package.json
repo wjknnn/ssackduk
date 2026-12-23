@@ -1,0 +1,8 @@
+{
+  "name": "cut",
+  "version": "1.0.0",
+  "private": true,
+  "description": "가벼운 영상 컷 편집기 (로컬 웹 툴)",
+  "type": "module",
+  "scripts": { "start": "node start.js", "server": "node server.js" }
+}

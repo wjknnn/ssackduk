@@ -1,0 +1,519 @@
+// 컷 서버: 파일 열기, 미리보기 준비, 썸네일/파형, 내보내기를 ffmpeg로 처리한다.
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+import { planExport, FORMATS } from './encode.js';
+
+const PORT = Number(process.env.CUT_PORT || 4717);
+const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
+const TMP = path.join(os.tmpdir(), `cut-${PORT}`);
+const IDLE_EXIT_MS = 3 * 60_000;
+
+const media = new Map();
+const jobs = new Map();
+const clients = new Set();
+const children = new Set();
+
+class UserError extends Error {}
+
+/* ---------- 프로세스 ---------- */
+
+function run(cmd, args, { onStdout, onSpawn, cwd, env } = {}) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { windowsHide: true, cwd, env: env ? { ...process.env, ...env } : process.env });
+    children.add(p);
+    onSpawn?.(p);
+    const out = [];
+    let err = '';
+    p.stdout.on('data', d => (onStdout ? onStdout(d) : out.push(d)));
+    p.stderr.on('data', d => { err = (err + d).slice(-6000); });
+    p.on('error', e => { children.delete(p); reject(e); });
+    p.on('close', code => {
+      children.delete(p);
+      if (code === 0) resolve(Buffer.concat(out));
+      else reject(Object.assign(new Error(err.trim() || `${cmd} 종료 코드 ${code}`), { code }));
+    });
+  });
+}
+
+// ffmpeg를 돌리면서 0~1 진행률을 알려준다.
+function ffmpeg(args, { duration = 0, onProgress, onSpawn, cwd } = {}) {
+  let buf = '';
+  return run('ffmpeg', ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-progress', 'pipe:1', ...args], {
+    cwd, onSpawn,
+    onStdout: d => {
+      buf += d;
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const l of lines) {
+        const m = /^out_time_us=(\d+)/.exec(l);
+        if (m && duration) onProgress?.(Math.min(1, m[1] / 1e6 / duration));
+      }
+    },
+  });
+}
+
+/* ---------- 영상 정보 ---------- */
+
+const ratio = s => { const [a, b] = String(s || '').split(/[/:]/).map(Number); return a && b ? a / b : 0; };
+
+async function probe(file) {
+  let info;
+  try {
+    info = JSON.parse(await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]));
+  } catch (e) {
+    if (e.code === 'ENOENT') throw new UserError('ffmpeg를 찾을 수 없어요. 터미널에서 winget install Gyan.FFmpeg 로 설치한 뒤 다시 실행하세요.');
+    throw new UserError('영상으로 읽을 수 없는 파일이에요. 파일이 손상됐거나 영상이 아닐 수 있어요.');
+  }
+  const v = info.streams.find(s => s.codec_type === 'video' && !s.disposition?.attached_pic);
+  if (!v) throw new UserError('이 파일에는 영상이 없어요.');
+  const a = info.streams.find(s => s.codec_type === 'audio');
+  const rot = Math.abs(Number(v.side_data_list?.find(d => d.rotation !== undefined)?.rotation || 0)) % 180 === 90;
+  const sar = ratio(v.sample_aspect_ratio) || 1;
+  let w = Math.round(v.width * sar), h = v.height;
+  if (rot) [w, h] = [h, w];
+  const avg = ratio(v.avg_frame_rate), raw = ratio(v.r_frame_rate);
+  let fps = avg || raw;
+  if (!(fps > 0.5 && fps <= 480)) fps = 30;
+  return {
+    duration: Number(info.format.duration) || 0,
+    container: info.format.format_name,
+    width: w, height: h, square: sar === 1, fps,
+    vfr: !!(avg && raw && Math.abs(avg - raw) / raw > 0.01),
+    vindex: v.index, vcodec: v.codec_name, pixFmt: v.pix_fmt || '',
+    tenbit: /1[02]le|1[02]be|p010/.test(v.pix_fmt || ''),
+    hdr: ['smpte2084', 'arib-std-b67'].includes(v.color_transfer),
+    interlaced: ['tt', 'bb', 'tb', 'bt'].includes(v.field_order),
+    aindex: a ? a.index : null, acodec: a?.codec_name || null,
+  };
+}
+
+async function openFile(file, { caps = {}, uploaded = false, name } = {}) {
+  const st = await fsp.stat(file).catch(() => null);
+  if (!st?.isFile()) throw new UserError('파일을 찾을 수 없어요. 옮겨졌거나 이름이 바뀌지 않았는지 확인하세요.');
+  const id = randomUUID().slice(0, 8);
+  let src = file;
+  let info = await probe(file);
+  if (!info.duration) {
+    // 화면 녹화 webm처럼 길이 정보가 없는 파일은 한 번 다시 담아서 길이를 만든다.
+    src = path.join(TMP, `${id}-fixed.mkv`);
+    await ffmpeg(['-fflags', '+genpts', '-i', file, '-map', `0:${info.vindex}`,
+      ...(info.aindex !== null ? ['-map', `0:${info.aindex}`] : []), '-c', 'copy', src]);
+    info = await probe(src);
+    if (!info.duration) throw new UserError('영상 길이를 알 수 없는 파일이에요.');
+  }
+  const videos = path.join(os.homedir(), 'Videos');
+  const m = {
+    id, src, name: name || path.basename(file), size: st.size,
+    dir: uploaded ? (fs.existsSync(videos) ? videos : os.homedir()) : path.dirname(file),
+    ...info, thumbs: new Map(), peaks: null,
+    play: { mode: 'direct', ready: true, progress: 1, error: null },
+  };
+  media.set(id, m);
+  const plan = playPlan(m, caps);
+  if (plan !== 'direct') makeProxy(m, plan);
+  return m;
+}
+
+const publicMedia = m => {
+  const { thumbs, peaks, src, proxy, ...rest } = m;
+  return rest;
+};
+
+/* ---------- 미리보기 ---------- */
+
+// direct: 원본을 그대로 재생 / remux: 화면은 복사하고 그릇만 mp4로 / encode: 가벼운 미리보기를 새로 만든다
+function playPlan(m, caps) {
+  const okVideo =
+    (m.vcodec === 'h264' && ['yuv420p', 'yuvj420p'].includes(m.pixFmt)) ||
+    ['vp8', 'vp9'].includes(m.vcodec) || (m.vcodec === 'av1' && caps.av1) ||
+    (m.vcodec === 'hevc' && caps.hevc && /^yuvj?420p/.test(m.pixFmt));
+  if (!okVideo || m.interlaced) return 'encode';
+  const okAudio = !m.acodec || ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(m.acodec);
+  const okBox = /mp4|mov/.test(m.container) || (path.extname(m.name).toLowerCase() === '.webm' && !m.src.endsWith('-fixed.mkv'));
+  if (okBox && okAudio) return 'direct';
+  return m.vcodec === 'vp8' ? 'encode' : 'remux';
+}
+
+const TONEMAP = 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv';
+
+async function makeProxy(m, plan) {
+  const out = path.join(TMP, `${m.id}-${plan}.mp4`);
+  m.play = { mode: 'proxy', ready: false, progress: 0, error: null };
+  const audio = m.aindex !== null ? ['-map', `0:${m.aindex}`, '-c:a', 'aac', '-b:a', '160k', '-ac', '2'] : [];
+  const short = Math.min(m.height, m.width, 720);
+  const k = short / Math.min(m.width, m.height);
+  const vf = [m.interlaced && 'bwdif=mode=send_frame', `scale=${even(m.width * k)}:${even(m.height * k)}`, 'setsar=1', m.hdr && TONEMAP, 'format=yuv420p'];
+  const video = plan === 'remux'
+    ? ['-c:v', 'copy', ...(m.vcodec === 'hevc' ? ['-tag:v', 'hvc1'] : [])]
+    : ['-vf', vf.filter(Boolean).join(','), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-g', '24'];
+  let last = 0;
+  try {
+    await ffmpeg(['-i', m.src, '-map', `0:${m.vindex}`, ...video, ...audio, '-sn', '-dn', '-map_chapters', '-1', '-movflags', '+faststart', out], {
+      duration: m.duration,
+      onProgress: p => {
+        m.play.progress = p;
+        if (Date.now() - last > 200) { last = Date.now(); emit('play', { id: m.id, play: m.play }); }
+      },
+    });
+    m.proxy = out;
+    m.play = { mode: 'proxy', ready: true, progress: 1, error: null };
+  } catch (e) {
+    if (plan === 'remux') return makeProxy(m, 'encode');
+    console.error(e.message);
+    m.play = { mode: 'proxy', ready: false, progress: 0, error: '미리보기를 만들지 못했어요. 파일 일부가 손상됐을 수 있어요.' };
+  }
+  emit('play', { id: m.id, play: m.play });
+}
+
+const even = n => Math.max(2, Math.round(n / 2) * 2);
+
+// 썸네일: 최근에 요청한 것부터 처리하고, 요청이 취소되면 건너뛴다.
+const thumbQueue = [];
+let thumbActive = 0;
+function pumpThumbs() {
+  while (thumbActive < 5 && thumbQueue.length) {
+    const job = thumbQueue.pop();
+    if (job.dead()) continue;
+    thumbActive++;
+    job.work().finally(() => { thumbActive--; pumpThumbs(); });
+  }
+}
+
+function thumb(m, t, h, exact, res) {
+  const key = `${t.toFixed(3)}/${h}/${exact}`;
+  const send = buf => {
+    if (res.destroyed) return;
+    if (!buf?.length) { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=3600' }).end(buf);
+  };
+  if (m.thumbs.has(key)) return send(m.thumbs.get(key));
+  thumbQueue.push({
+    dead: () => res.destroyed,
+    work: async () => {
+      const src = m.proxy || m.src;
+      const vf = [`scale=${even(h * m.width / m.height)}:${h}`, m.hdr && !m.proxy && TONEMAP, 'format=yuvj420p'].filter(Boolean).join(',');
+      const buf = await run('ffmpeg', ['-v', 'error', '-nostdin', ...(exact ? [] : ['-noaccurate_seek']), '-ss', t.toFixed(3), '-i', src,
+        '-map', m.proxy ? '0:v:0' : `0:${m.vindex}`, '-frames:v', '1', '-vf', vf, '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1']).catch(() => null);
+      if (buf?.length) {
+        if (m.thumbs.size > 1500) m.thumbs.delete(m.thumbs.keys().next().value);
+        m.thumbs.set(key, buf);
+      }
+      send(buf);
+    },
+  });
+  pumpThumbs();
+}
+
+// 파형: 1초에 100칸, 칸마다 최대 음량(0~255)
+function peaks(m) {
+  m.peaks ??= (async () => {
+    const PER = 80; // 8000Hz / 100
+    const out = [];
+    let max = 0, n = 0, carry = null;
+    await run('ffmpeg', ['-v', 'error', '-nostdin', '-i', m.src, '-map', `0:${m.aindex}`, '-ac', '1', '-ar', '8000',
+      '-af', 'aresample=async=1:first_pts=0', '-f', 's16le', 'pipe:1'], {
+      onStdout: d => {
+        if (carry) { d = Buffer.concat([carry, d]); carry = null; }
+        const end = d.length & ~1;
+        if (end < d.length) carry = d.subarray(end);
+        for (let i = 0; i < end; i += 2) {
+          const s = Math.abs(d.readInt16LE(i));
+          if (s > max) max = s;
+          if (++n === PER) { out.push(Math.min(255, max >> 7)); max = 0; n = 0; }
+        }
+      },
+    });
+    return Buffer.from(out);
+  })().catch(e => { m.peaks = null; throw e; });
+  return m.peaks;
+}
+
+/* ---------- 내보내기 ---------- */
+
+const queue = [];
+let running = false;
+
+const freePath = (dir, base, ext) => {
+  for (let i = 0; ; i++) {
+    const p = path.join(dir, `${base}${i ? ` (${i})` : ''}.${ext}`);
+    if (!fs.existsSync(p)) return p;
+  }
+};
+
+function addJob(body) {
+  const m = getMedia(body.media);
+  const opt = body.options || {};
+  if (!FORMATS[opt.format]) throw new UserError('지원하지 않는 형식이에요.');
+  const segs = (body.segments || [])
+    .map(([s, e]) => [Math.max(0, Number(s)), Math.min(m.duration, Number(e))])
+    .filter(([s, e]) => e - s > 0.001);
+  if (!segs.length) throw new UserError('내보낼 부분이 없어요. 남겨둔 조각이 있는지 확인하세요.');
+  const name = String(body.name || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/[. ]+$/, '').trim() || '내보낸 영상';
+  const dir = String(body.dir || m.dir);
+  if (!fs.existsSync(dir)) throw new UserError('저장할 폴더를 찾을 수 없어요. 저장 위치를 다시 골라주세요.');
+  const outs = body.separate && segs.length > 1
+    ? segs.map((s, i) => ({ segs: [s], base: `${name}-${i + 1}` }))
+    : [{ segs, base: name }];
+  const job = { id: randomUUID().slice(0, 8), name: `${name}.${FORMATS[opt.format].ext}`, count: outs.length, status: 'wait', progress: 0, files: [], size: 0, error: null };
+  // 옵션 문제는 시작하기 전에 바로 알려준다.
+  try { for (const o of outs) planExport(m, o.segs, opt, 'check'); } catch (e) { throw new UserError(e.message); }
+  jobs.set(job.id, job);
+  queue.push({ job, m, opt, outs, dir });
+  emit('job', job);
+  pumpJobs();
+  return job;
+}
+
+async function pumpJobs() {
+  if (running) return;
+  running = true;
+  while (queue.length) {
+    const { job, m, opt, outs, dir } = queue.shift();
+    if (job.status === 'cancel') continue;
+    job.status = 'run';
+    const work = await fsp.mkdtemp(path.join(TMP, 'job-'));
+    const total = outs.reduce((a, o) => a + o.segs.reduce((b, [s, e]) => b + e - s, 0), 0);
+    let done = 0, last = 0, part = null;
+    try {
+      for (const o of outs) {
+        const ext = FORMATS[opt.format].ext;
+        part = path.join(dir, `.cut-${job.id}.part.${ext}`);
+        const len = o.segs.reduce((b, [s, e]) => b + e - s, 0);
+        const limit = opt.rate === 'size' && !FORMATS[opt.format].image && !FORMATS[opt.format].audio && !['copy', 'prores'].includes(opt.codec) ? Number(opt.sizeMB) * 1e6 : Infinity;
+        let shrink = 1;
+        // 용량을 넘기면 비트레이트를 낮춰 최대 세 번까지 다시 맞춘다.
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const steps = planExport(m, o.segs, { ...opt, shrink }, part);
+          for (const [i, step] of steps.entries()) {
+            for (const [f, text] of Object.entries(step.files || {})) await fsp.writeFile(path.join(work, f), text);
+            await ffmpeg(step.args, {
+              cwd: work, duration: step.duration,
+              onSpawn: p => { job.kill = () => p.kill(); if (job.status === 'cancel') p.kill(); },
+              onProgress: p => {
+                job.progress = (done + len * (i + p) / steps.length) / total;
+                if (Date.now() - last > 150) { last = Date.now(); emit('job', job); }
+              },
+            });
+            if (job.status === 'cancel') throw new Error('cancel');
+          }
+          const got = (await fsp.stat(part)).size;
+          if (got <= limit) break;
+          shrink *= limit / got * 0.94;
+          job.retry = true;
+        }
+        job.retry = false;
+        const final = freePath(dir, o.base, ext);
+        await fsp.rename(part, final);
+        part = null;
+        job.files.push(final);
+        job.size += (await fsp.stat(final)).size;
+        done += len;
+      }
+      job.status = 'done';
+      job.progress = 1;
+      job.name = path.basename(job.files[0]);
+    } catch (e) {
+      if (part) await fsp.rm(part, { force: true }).catch(() => {});
+      if (job.status !== 'cancel') {
+        console.error(e.message);
+        job.status = 'fail';
+        job.error = /No space left/i.test(e.message) ? '디스크 공간이 부족해요. 공간을 비우거나 다른 위치에 저장하세요.'
+          : /Permission denied/i.test(e.message) ? '이 폴더에는 저장할 수 없어요. 다른 위치를 골라주세요.'
+          : FORMATS[opt.format].codecs && opt.codec === 'copy' ? '이 영상은 원본 그대로 저장할 수 없어요. 코덱을 H.264로 바꿔보세요.'
+          : `인코딩 중에 멈췄어요. ${e.message.split('\n')[0].slice(0, 160)}`;
+      }
+    }
+    delete job.kill;
+    await fsp.rm(work, { recursive: true, force: true }).catch(() => {});
+    emit('job', job);
+  }
+  running = false;
+}
+
+/* ---------- Windows 창 ---------- */
+
+const PS_HEAD = `[Console]::OutputEncoding=[Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true;ShowInTaskbar=$false;Opacity=0;StartPosition='CenterScreen';Width=1;Height=1}
+$o.Show();$o.Activate()
+`;
+let dialogOpen = false;
+async function dialog(script, env) {
+  if (process.platform !== 'win32') throw new UserError('이 기능은 Windows에서만 쓸 수 있어요. 파일을 창에 끌어다 놓으세요.');
+  if (dialogOpen) throw new UserError('이미 파일 창이 열려 있어요. 작업 표시줄을 확인하세요.');
+  dialogOpen = true;
+  try {
+    return (await run('powershell.exe', ['-NoProfile', '-STA', '-Command', PS_HEAD + script], { env })).toString('utf8').trim();
+  } finally { dialogOpen = false; }
+}
+const EXT = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'wmv', 'flv', 'm4v', 'mpg', 'mpeg', 'ts', 'mts', 'm2ts', '3gp', 'vob', 'ogv', 'mxf', 'asf', 'rm', 'rmvb', 'divx', 'dv', 'gif', 'f4v'];
+const pickOpen = () => dialog(`$d=New-Object System.Windows.Forms.OpenFileDialog
+$d.Title='영상 열기';$d.Filter=$env:CUT_FILTER
+if($d.ShowDialog($o) -eq 'OK'){[Console]::Write($d.FileName)}`, { CUT_FILTER: `영상|${EXT.map(e => '*.' + e).join(';')}|모든 파일|*.*` });
+const pickSave = (dir, name, ext) => dialog(`$d=New-Object System.Windows.Forms.SaveFileDialog
+$d.Title='저장 위치';$d.OverwritePrompt=$false;$d.InitialDirectory=$env:CUT_DIR;$d.FileName=$env:CUT_NAME
+$d.Filter=$env:CUT_EXT.ToUpper()+'|*.'+$env:CUT_EXT
+if($d.ShowDialog($o) -eq 'OK'){[Console]::Write($d.FileName)}`, { CUT_DIR: dir, CUT_NAME: name, CUT_EXT: ext });
+
+/* ---------- HTTP ---------- */
+
+function emit(type, data) {
+  const { kill, ...clean } = data;
+  const line = `data: ${JSON.stringify({ type, data: clean })}\n\n`;
+  for (const c of clients) c.write(line);
+}
+const getMedia = id => { const m = media.get(id); if (!m) throw new UserError('영상을 다시 열어주세요.'); return m; };
+const json = (res, data, code = 200) => { if (!res.destroyed) res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(data)); };
+async function readJson(req) {
+  let s = '';
+  for await (const c of req) { s += c; if (s.length > 2e6) throw new UserError('요청이 너무 커요.'); }
+  return s ? JSON.parse(s) : {};
+}
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm' };
+
+async function sendFile(req, res, file, headers = {}) {
+  const st = await fsp.stat(file).catch(() => null);
+  if (!st?.isFile()) { res.writeHead(404).end(); return; }
+  const h = { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'accept-ranges': 'bytes', ...headers };
+  let start = 0, end = st.size - 1, code = 200;
+  const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (r && (r[1] || r[2])) {
+    if (r[1]) { start = Number(r[1]); if (r[2]) end = Math.min(end, Number(r[2])); }
+    else start = Math.max(0, st.size - Number(r[2]));
+    if (start > end) { res.writeHead(416, { 'content-range': `bytes */${st.size}` }).end(); return; }
+    code = 206;
+    h['content-range'] = `bytes ${start}-${end}/${st.size}`;
+  }
+  h['content-length'] = st.size ? end - start + 1 : 0;
+  res.writeHead(code, h);
+  if (req.method === 'HEAD' || !st.size) { res.end(); return; }
+  await pipeline(fs.createReadStream(file, { start, end }), res).catch(() => {});
+}
+
+async function route(req, res) {
+  const host = req.headers.host;
+  // 다른 웹사이트가 이 서버를 몰래 부르지 못하게 막는다.
+  if (![`localhost:${PORT}`, `127.0.0.1:${PORT}`].includes(host)) { res.writeHead(403).end(); return; }
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin && req.headers.origin !== `http://${host}`) { res.writeHead(403).end(); return; }
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['x-cut'] !== '1') { res.writeHead(403).end(); return; }
+
+  const url = new URL(req.url, `http://${host}`);
+  const p = url.pathname, q = url.searchParams;
+  const key = `${req.method} ${p}`;
+
+  if (!p.startsWith('/api/')) {
+    const file = path.join(PUBLIC, p === '/' ? 'index.html' : path.normalize(decodeURIComponent(p)));
+    if (!file.startsWith(PUBLIC + path.sep)) { res.writeHead(404).end(); return; }
+    return sendFile(req, res, file, { 'cache-control': p.endsWith('.woff2') ? 'max-age=31536000' : 'no-cache' });
+  }
+  if (key === 'GET /api/health') return json(res, { app: 'cut' });
+  if (key === 'GET /api/events') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+    res.write(`data: ${JSON.stringify({ type: 'jobs', data: [...jobs.values()].map(({ kill, ...j }) => j) })}\n\n`);
+    clients.add(res);
+    res.on('close', () => clients.delete(res));
+    return;
+  }
+  if (key === 'POST /api/pick') {
+    const { caps } = await readJson(req);
+    const file = await pickOpen();
+    return json(res, file ? publicMedia(await openFile(file, { caps })) : null);
+  }
+  if (key === 'POST /api/open') {
+    const { path: file, caps } = await readJson(req);
+    return json(res, publicMedia(await openFile(String(file), { caps })));
+  }
+  if (key === 'PUT /api/upload') {
+    const name = path.basename(q.get('name') || 'video');
+    const file = path.join(TMP, `${randomUUID().slice(0, 8)}${path.extname(name)}`);
+    try { await pipeline(req, fs.createWriteStream(file)); }
+    catch (e) {
+      await fsp.rm(file, { force: true });
+      throw e.code === 'ENOSPC' ? new UserError('디스크 공간이 부족해요. 끌어다 놓는 대신 ‘파일 고르기’로 열면 복사하지 않아요.') : e;
+    }
+    try { return json(res, publicMedia(await openFile(file, { uploaded: true, name, caps: JSON.parse(q.get('caps') || '{}') }))); }
+    catch (e) { await fsp.rm(file, { force: true }); throw e; }
+  }
+  if (key === 'POST /api/pick-save') {
+    const b = await readJson(req);
+    const file = await pickSave(String(b.dir), String(b.name), FORMATS[b.format]?.ext || 'mp4');
+    return json(res, file ? { dir: path.dirname(file), name: path.basename(file, path.extname(file)) } : null);
+  }
+  if (key === 'POST /api/export') return json(res, addJob(await readJson(req)));
+
+  let m = /^\/api\/jobs\/(\w+)\/(cancel|reveal)$/.exec(p);
+  if (m && req.method === 'POST') {
+    const job = jobs.get(m[1]);
+    if (!job) throw new UserError('작업을 찾을 수 없어요.');
+    if (m[2] === 'cancel' && ['wait', 'run'].includes(job.status)) { job.status = 'cancel'; job.kill?.(); emit('job', job); }
+    if (m[2] === 'reveal' && job.files[0]) {
+      if (!fs.existsSync(job.files[0])) throw new UserError('파일이 그 위치에 없어요. 옮겼거나 지운 것 같아요.');
+      spawn('explorer.exe', [`/select,"${job.files[0]}"`], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+    }
+    return json(res, {});
+  }
+  m = /^\/api\/media\/(\w+)(?:\/(video|thumb|peaks|proxy))?$/.exec(p);
+  if (m) {
+    const item = getMedia(m[1]);
+    if (!m[2]) return json(res, publicMedia(item));
+    if (m[2] === 'video') return sendFile(req, res, q.get('v') === 'proxy' && item.proxy ? item.proxy : item.src);
+    if (m[2] === 'thumb') {
+      const t = Math.max(0, Math.min(item.duration, Number(q.get('t')) || 0));
+      return thumb(item, t, even(Math.max(40, Math.min(720, Number(q.get('h')) || 90))), q.get('exact') === '1', res);
+    }
+    if (m[2] === 'peaks') {
+      if (item.aindex === null) { res.writeHead(204).end(); return; }
+      const buf = await peaks(item);
+      if (!res.destroyed) res.writeHead(200, { 'content-type': 'application/octet-stream' }).end(buf);
+      return;
+    }
+    if (m[2] === 'proxy' && req.method === 'POST') {
+      if (item.play.mode === 'direct' || item.play.ready) makeProxy(item, 'encode');
+      return json(res, publicMedia(item));
+    }
+  }
+  res.writeHead(404).end();
+}
+
+const server = http.createServer((req, res) => {
+  route(req, res).catch(e => {
+    if (!(e instanceof UserError)) console.error(e);
+    if (res.headersSent) res.destroy();
+    else json(res, { error: e instanceof UserError ? e.message : '문제가 생겼어요. 다시 시도해주세요.' }, e instanceof UserError ? 400 : 500);
+  });
+});
+server.requestTimeout = 0; // 큰 파일을 끌어다 놓을 때 끊기지 않게
+
+/* ---------- 시작과 종료 ---------- */
+
+function shutdown() {
+  for (const c of children) c.kill();
+  try { fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+// 창을 닫고 3분이 지나면 스스로 꺼진다. 내보내는 중이면 끝날 때까지 기다린다.
+let lastSeen = Date.now();
+setInterval(() => {
+  if (clients.size || running) lastSeen = Date.now();
+  else if (Date.now() - lastSeen > IDLE_EXIT_MS) shutdown();
+  for (const c of clients) c.write(':\n\n');
+}, 10_000);
+
+server.on('error', e => { console.error(e.message); process.exit(1); });
+server.listen(PORT, '127.0.0.1', () => {
+  fs.rmSync(TMP, { recursive: true, force: true });
+  fs.mkdirSync(TMP, { recursive: true });
+  console.log(`http://localhost:${PORT}`);
+});
