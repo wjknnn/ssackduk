@@ -1,4 +1,5 @@
 import { Timeline } from '/timeline.js';
+import { engine } from '/engine.js'; // 로컬은 서버, 웹 배포판은 브라우저 안에서 처리한다
 
 const $ = s => document.querySelector(s);
 const video = $('#video'), still = $('#still');
@@ -13,15 +14,7 @@ const caps = {
 // segs: 영상 전체를 빈틈없이 나눈 조각들. cut이면 지운 부분이다.
 const S = { m: null, segs: [], range: null, t: 0, target: 'seg', undo: [], redo: [], stopAt: null, dest: null };
 
-/* ---------- 서버 ---------- */
-
-async function api(url, body, method = 'POST') {
-  const r = await fetch(url, method === 'GET' ? {} : { method, headers: { 'x-cut': '1' }, body: JSON.stringify(body || {}) }).catch(() => null);
-  if (!r) throw new Error('프로그램과 연결이 끊겼어요. cut.cmd를 다시 실행하세요.');
-  const d = await r.json().catch(() => null);
-  if (!r.ok) throw new Error(d?.error || '문제가 생겼어요. 다시 시도해주세요.');
-  return d;
-}
+/* ---------- 알림 ---------- */
 
 let toastTimer;
 function toast(msg, ms = 3200) {
@@ -41,21 +34,20 @@ function loading(text, p) {
   $('#loading i').style.width = `${(p || 0) * 100}%`;
 }
 
-const events = new EventSource('/api/events');
-events.onmessage = e => {
-  const { type, data } = JSON.parse(e.data);
+engine.listen((type, data) => {
   if (type === 'jobs') { jobs.clear(); data.forEach(j => jobs.set(j.id, j)); renderJobs(); }
   if (type === 'job') {
     const old = jobs.get(data.id);
     jobs.set(data.id, data);
     renderJobs();
     if (old && old.status !== data.status) {
-      if (data.status === 'done') toast(`저장했어요: ${data.name}`);
+      if (data.status === 'done') toast(`${engine.web ? '다운로드 폴더에 저장했어요' : '저장했어요'}: ${data.name}`);
       if (data.status === 'fail') { toast(data.error); openPanel(); }
     }
   }
   if (type === 'play' && S.m?.id === data.id) { S.m.play = data.play; applyPlay(); }
-};
+  if (type === 'loading') loading(data.text, data.progress);
+});
 
 /* ---------- 시간 표시 ---------- */
 
@@ -83,29 +75,18 @@ const snapFrame = t => clamp(Math.round(t * S.m.fps) / S.m.fps, 0, S.m.duration)
 const openPick = guard(async () => {
   if (openPick.busy) return;
   openPick.busy = true;
-  loading('열 영상을 고르세요');
-  try { const m = await api('/api/pick', { caps }); if (m) load(m); }
+  try { const m = await engine.pick(caps, loading); if (m) load(m); }
   finally { openPick.busy = false; loading(); }
 });
 
 const openPath = guard(async p => {
   loading('영상을 읽고 있어요');
-  try { load(await api('/api/open', { path: p, caps })); } finally { loading(); }
+  try { load(await engine.openPath(p, caps)); } finally { loading(); }
 });
 
 const openDrop = guard(async file => {
-  loading('영상을 가져오고 있어요', 0);
-  try {
-    load(await new Promise((ok, no) => {
-      const x = new XMLHttpRequest();
-      x.open('PUT', `/api/upload?name=${encodeURIComponent(file.name)}&caps=${encodeURIComponent(JSON.stringify(caps))}`);
-      x.setRequestHeader('x-cut', '1');
-      x.upload.onprogress = e => loading(e.loaded === e.total ? '영상을 읽고 있어요' : '영상을 가져오고 있어요', e.loaded / e.total);
-      x.onload = () => { let d; try { d = JSON.parse(x.responseText); } catch {} x.status === 200 ? ok(d) : no(new Error(d?.error || '영상을 가져오지 못했어요.')); };
-      x.onerror = () => no(new Error('프로그램과 연결이 끊겼어요. cut.cmd를 다시 실행하세요.'));
-      x.send(file);
-    }));
-  } finally { loading(); }
+  loading('영상을 읽고 있어요');
+  try { load(await engine.openFile(file, caps, loading)); } finally { loading(); }
 });
 
 const CODEC = { h264: 'H.264', hevc: 'H.265', av1: 'AV1', vp9: 'VP9', vp8: 'VP8', prores: 'ProRes', mpeg4: 'MPEG-4', mpeg2video: 'MPEG-2', wmv3: 'WMV', vc1: 'VC-1', mjpeg: 'MJPEG' };
@@ -120,7 +101,7 @@ function load(m) {
   $('#name').textContent = m.name;
   $('#name').title = m.name;
   $('#meta').textContent = `${m.width}×${m.height}, ${+m.fps.toFixed(2)}fps, ${CODEC[m.vcodec] || m.vcodec.toUpperCase()}, ${bytes(m.size)}`;
-  history.replaceState(null, '', `#${m.id}`);
+  if (!engine.web) history.replaceState(null, '', `#${m.id}`);
   video.removeAttribute('src');
   applyPlay.src = null;
   tl.open(m);
@@ -138,7 +119,7 @@ function applyPlay() {
   still.hidden = p.ready;
   video.hidden = !p.ready;
   if (p.ready) {
-    const src = `/api/media/${S.m.id}/video?v=${p.mode}`;
+    const src = engine.videoURL(S.m);
     if (applyPlay.src !== src) { applyPlay.src = src; video.src = src; seek(S.t); }
   } else {
     prep.querySelector('span').textContent = p.error || `재생 준비 중 ${Math.round(p.progress * 100)}%. 자르기와 내보내기는 지금 바로 할 수 있어요.`;
@@ -151,24 +132,25 @@ video.addEventListener('error', () => {
   if (S.m?.play.mode === 'direct' && video.getAttribute('src')) {
     S.m.play = { mode: 'proxy', ready: false, progress: 0 };
     applyPlay();
-    api(`/api/media/${S.m.id}/proxy`).catch(e => toast(e.message));
+    engine.fallback(S.m).catch(e => toast(e.message));
   }
 });
 
-let stillBusy = false, stillNext = null;
-function showStill() {
-  const url = `/api/media/${S.m.id}/thumb?t=${Math.min(S.t, S.m.duration - .05).toFixed(3)}&h=540&exact=1`;
-  if (stillBusy) { stillNext = url; return; }
-  if (still.dataset.url === url) return;
+let stillBusy = false, stillNext = false;
+async function showStill() {
+  if (stillBusy) { stillNext = true; return; }
+  const m = S.m, key = `${m.id}/${S.t}`;
+  if (still.dataset.key === key) return;
   stillBusy = true;
-  still.dataset.url = url;
-  const img = new Image();
-  img.onload = img.onerror = () => {
-    if (img.naturalWidth) still.src = url;
-    stillBusy = false;
-    if (stillNext) { stillNext = null; showStill(); }
-  };
-  img.src = url;
+  still.dataset.key = key;
+  const img = await engine.thumb(m, Math.max(0, Math.min(S.t, m.duration - .05)), 540, 1).catch(() => null);
+  if (img && S.m === m) {
+    still.width = img.naturalWidth || img.width;
+    still.height = img.naturalHeight || img.height;
+    still.getContext('2d').drawImage(img, 0, 0);
+  }
+  stillBusy = false;
+  if (stillNext) { stillNext = false; if (!S.m.play.ready) showStill(); }
 }
 
 /* ---------- 재생 ---------- */
@@ -385,7 +367,7 @@ const tl = new Timeline($('#cv'), S, {
     changed();
   },
   changed,
-});
+}, engine);
 
 /* ---------- 내보내기 ---------- */
 
@@ -424,7 +406,7 @@ function setupExport() {
 }
 function formatChanged() {
   const m = S.m, short = Math.min(m.width, m.height);
-  const codecs = FORMATS[opt.format][1];
+  const codecs = engine.codecs(m, FORMATS[opt.format][1]);
   if (codecs) fill(F.codec, codecs.map(c => [c, CODECS[c]]), opt.codec);
   const image = isImage();
   const sizes = [2160, 1440, 1080, 720, 480, 360, 240].filter(h => h < short && (!image || h <= 720));
@@ -461,12 +443,13 @@ function updateExport() {
     codec: !!codecs, copyNote: copy, height: enc || image, fps: enc || image,
     rate: enc && !prores, quality: image || prores || (enc && opt.rate === 'quality'),
     sizeMB: enc && !prores && opt.rate === 'size', bitrate: enc && !prores && opt.rate === 'bitrate',
-    speed: enc && !prores, audio: !!codecs && hasAudio,
+    speed: enc && !prores && !engine.fast(S.m, codec), slowNote: engine.web && (enc || image) && !engine.fast(S.m, codec), audio: !!codecs && hasAudio,
     audioRate: hasAudio && ((enc && !prores && opt.audio) || ['mp3', 'm4a'].includes(opt.format)),
     loop: image, separate: list.length > 1, hdrNote: S.m.hdr && (enc || image),
   };
   for (const el of form.querySelectorAll('[data-for]')) el.hidden = !show[el.dataset.for];
   $('#ext').textContent = `.${opt.format}`;
+  $('.where').hidden = engine.web;
   $('#dir').textContent = S.dest;
   $('#dir').title = S.dest;
   const n = opt.separate && list.length > 1 ? list.length : 1;
@@ -486,8 +469,7 @@ form.addEventListener('submit', guard(async e => {
   const list = picked(F.scope.value);
   const separate = opt.separate && list.length > 1;
   const image = isImage();
-  const job = await api('/api/export', {
-    media: S.m.id, segments: separate ? list : joined(list), separate, name: F.fname.value, dir: S.dest,
+  const job = await engine.export(S.m, { segments: separate ? list : joined(list), separate, name: F.fname.value, dir: S.dest,
     options: { ...opt, height: image ? F.height.value : opt.height, fps: F.fps.value, height: F.height.value },
   });
   if (!jobs.has(job.id)) jobs.set(job.id, job);
@@ -509,12 +491,12 @@ function renderJobs() {
     }
     const on = ['wait', 'run'].includes(j.status);
     li.querySelector('strong').textContent = j.name;
-    li.querySelector('strong').title = j.files[0] || j.name;
+    li.querySelector('strong').title = engine.web ? j.name : j.files[0] || j.name;
     li.querySelector('small').textContent = { wait: '앞의 작업을 기다리는 중', run: `${j.retry ? '용량을 다시 맞추는 중 ' : ''}${Math.floor(j.progress * 100)}%`, done: `${j.count > 1 ? `파일 ${j.count}개, ` : ''}${bytes(j.size)}`, fail: j.error }[j.status];
     const b = li.querySelector('button');
     b.hidden = j.status === 'fail';
-    b.textContent = on ? '취소' : '폴더에서 보기';
-    b.onclick = guard(() => api(`/api/jobs/${j.id}/${on ? 'cancel' : 'reveal'}`));
+    b.textContent = on ? '취소' : engine.web ? '다시 받기' : '폴더에서 보기';
+    b.onclick = guard(() => (on ? engine.cancel(j.id) : engine.reveal(j.id)));
     li.querySelector('.bar').hidden = !on;
     li.querySelector('i').style.width = `${j.progress * 100}%`;
   });
@@ -552,7 +534,7 @@ const ACT = {
   mute: () => setVol(video.volume || 1, !video.muted), zoomIn: () => tl.zoom(1.6), zoomOut: () => tl.zoom(1 / 1.6), fit: () => tl.fit(),
   markIn, markOut, clearRange, keepRange, playRange: () => S.range && play(S.range.a, S.range.b),
   where: guard(async () => {
-    const r = await api('/api/pick-save', { dir: S.dest, name: F.fname.value, format: opt.format });
+    const r = await engine.pickSave({ dir: S.dest, name: F.fname.value, format: opt.format });
     if (r) { S.dest = r.dir; F.fname.value = r.name; updateExport(); }
   }),
 };
@@ -649,11 +631,16 @@ addEventListener('pointermove', moveFilm);
   });
   document.addEventListener('pointerdown', hide);
 }
-addEventListener('beforeunload', () => { if (S.m) store.set('cut:edit', { id: S.m.id, segs: S.segs, range: S.range, t: S.t }); });
+if (engine.note) $('#startNote').textContent = engine.note;
+addEventListener('beforeunload', e => {
+  // 웹에서는 새로고침하면 영상을 다시 열어야 하니 한 번 확인한다.
+  if (engine.web && S.m && (S.undo.length || [...jobs.values()].some(j => ['wait', 'run'].includes(j.status)))) e.preventDefault();
+  if (S.m) store.set('cut:edit', { id: S.m.id, segs: S.segs, range: S.range, t: S.t });
+});
 
 // 새로고침해도 하던 작업을 이어간다.
 {
-  const h = location.hash.slice(1);
+  const h = engine.web ? '' : location.hash.slice(1);
   if (h.startsWith('open=')) openPath(decodeURIComponent(h.slice(5)));
-  else if (h) api(`/api/media/${h}`, null, 'GET').then(load, () => history.replaceState(null, '', '/'));
+  else if (h) engine.restore(h).then(load, () => history.replaceState(null, '', '/'));
 }

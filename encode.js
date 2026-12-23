@@ -1,4 +1,5 @@
-// 내보내기 옵션을 ffmpeg 명령으로 바꾼다.
+// 내보내기 옵션을 ffmpeg 명령으로 바꾼다. 로컬 서버와 웹 버전이 함께 쓴다.
+import { even, TONEMAP } from './media.js';
 
 export const FORMATS = {
   mp4: { ext: 'mp4', codecs: ['h264', 'hevc', 'av1', 'copy'] },
@@ -31,10 +32,8 @@ const COPY_AUDIO = {
   mov: ['aac', 'mp3', 'ac3', 'alac', 'pcm_s16le', 'pcm_s24le'],
   webm: ['opus', 'vorbis'],
 };
-const TONEMAP = 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv';
 const MANY = 20;
 
-const even = n => Math.max(2, Math.round(n / 2) * 2);
 const num = (v, min, max, def) => { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def; };
 const sec = t => t.toFixed(4);
 

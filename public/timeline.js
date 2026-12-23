@@ -3,8 +3,8 @@ const RULER = 26, LANE = 22, GAP = 8, SIDE = 16, GRIP = 7;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 export class Timeline {
-  constructor(cv, S, api) {
-    Object.assign(this, { cv, S, api, g: cv.getContext('2d'), pps: 1, left: 0, w: 0, h: 0, thumbs: new Map(), peaks: null, hover: null, drag: null });
+  constructor(cv, S, api, engine) {
+    Object.assign(this, { cv, S, api, engine, g: cv.getContext('2d'), pps: 1, left: 0, w: 0, h: 0, thumbs: new Map(), peaks: null, hover: null, drag: null });
     new ResizeObserver(() => this.resize()).observe(cv);
     cv.addEventListener('pointerdown', e => this.down(e));
     cv.addEventListener('pointermove', e => this.move(e));
@@ -26,8 +26,8 @@ export class Timeline {
     this.drag = this.hover = null;
     this.fit();
     if (m.aindex === null) return;
-    const r = await fetch(`/api/media/${m.id}/peaks`).catch(() => null);
-    if (r?.ok && this.S.m === m) { this.peaks = new Uint8Array(await r.arrayBuffer()); this.api.paint(); }
+    const peaks = await this.engine.peaks(m).catch(() => null);
+    if (peaks && this.S.m === m) { this.peaks = peaks; this.api.paint(); }
   }
 
   /* 좌표 */
@@ -248,7 +248,7 @@ export class Timeline {
       if (tx > Math.min(b, w) || t >= this.S.m.duration) break;
       const img = this.picture(t);
       if (!img) continue;
-      const iw = img.naturalWidth, ih = img.naturalHeight, k = film.h / ih;
+      const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height, k = film.h / ih;
       const sw = Math.min(iw, cw / k);
       g.drawImage(img, (iw - sw) / 2, cut ? ih * .35 : 0, sw, cut ? ih * .3 : ih, tx, y, cw + .6, hh);
     }
@@ -278,15 +278,16 @@ export class Timeline {
     clearTimeout(this.loadTimer);
     this.loadTimer = setTimeout(() => {
       const m = this.S.m;
-      for (const [k, v] of this.thumbs) if (!v.ok && !this.pic.has(k)) { v.img.src = ''; this.thumbs.delete(k); } // 화면 밖 요청은 취소
+      for (const [k, v] of this.thumbs) if (!v.ok && !this.pic.has(k)) { v.stop.abort(); this.thumbs.delete(k); } // 화면 밖 요청은 취소
       if (this.thumbs.size > 1200) for (const k of this.thumbs.keys()) { if (!this.pic.has(k)) this.thumbs.delete(k); if (this.thumbs.size < 800) break; }
       const exact = this.tile.s <= 2 ? 1 : 0;
       for (const k of this.pic) {
         if (this.thumbs.has(k)) continue;
-        const it = { img: new Image(), ok: false };
+        const it = { img: null, ok: false, stop: new AbortController() };
         this.thumbs.set(k, it);
-        it.img.onload = () => { it.ok = true; this.api.paint(); };
-        it.img.src = `/api/media/${m.id}/thumb?t=${k}&h=120&exact=${exact}`;
+        this.engine.thumb(m, Number(k), 120, exact, it.stop.signal).then(img => {
+          if (img) { it.img = img; it.ok = true; this.api.paint(); }
+        }, () => {});
       }
     }, 90);
   }

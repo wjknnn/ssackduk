@@ -1,8 +1,18 @@
 {
   "name": "cut",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "가벼운 영상 컷 편집기 (로컬 웹 툴)",
+  "description": "가벼운 영상 컷 편집기",
   "type": "module",
-  "scripts": { "start": "node start.js", "server": "node server.js" }
+  "scripts": {
+    "start": "node start.js",
+    "server": "node server.js",
+    "build:web": "node web/build.js"
+  },
+  "devDependencies": {
+    "@ffmpeg/core": "0.13.0",
+    "@ffmpeg/core-mt": "0.13.0",
+    "@ffmpeg/ffmpeg": "0.13.0",
+    "mediabunny": "1.66.8"
+  }
 }

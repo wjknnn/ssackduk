@@ -31,7 +31,7 @@
 <main id="start">
   <div class="start-copy">
     <h1>자를 영상을 놓으세요</h1>
-    <p>MP4, MOV, MKV, AVI, WMV, WebM 등 대부분의 영상을 열 수 있어요.</p>
+    <p id="startNote">MP4, MOV, MKV, AVI, WMV, WebM 등 대부분의 영상을 열 수 있어요.</p>
     <button class="btn primary big" data-act="open">파일 고르기</button>
   </div>
   <div class="film" aria-hidden="true"><i></i></div>
@@ -47,7 +47,7 @@
 
   <section id="stage">
     <video id="video" playsinline preload="auto"></video>
-    <img id="still" alt="" hidden>
+    <canvas id="still" hidden></canvas>
     <div id="cutNote" hidden>지운 부분</div>
     <div id="prep" hidden><span></span><div class="bar"><i></i></div></div>
   </section>
@@ -79,6 +79,7 @@
           <label data-for="audioRate"><span>음질</span><select name="audioRate"><option value="320">320 kbps</option><option value="256">256 kbps</option><option value="192">192 kbps</option><option value="128">128 kbps</option><option value="96">96 kbps</option><option value="64">64 kbps</option></select></label>
           <label data-for="loop"><span>반복 재생</span><input type="checkbox" class="switch" name="loop"></label>
           <label data-for="separate"><span>조각마다 따로 저장</span><input type="checkbox" class="switch" name="separate"></label>
+          <p class="note" data-for="slowNote">이 조합은 브라우저 안에서 천천히 변환돼요. 급하면 H.264나 원본 그대로를 골라보세요.</p>
           <p class="note" data-for="hdrNote">HDR 영상이에요. 어디서나 비슷하게 보이도록 일반 색(SDR)으로 바꿔 저장해요.</p>
         </div>
         <fieldset>

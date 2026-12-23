@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { planExport, FORMATS } from './encode.js';
+import { parseProbe, playPlan, proxyArgs, peakReader, peakArgs, sizeLimit, cleanName, even, TONEMAP } from './media.js';
 
 const PORT = Number(process.env.CUT_PORT || 4717);
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -61,8 +62,6 @@ function ffmpeg(args, { duration = 0, onProgress, onSpawn, cwd } = {}) {
 
 /* ---------- 영상 정보 ---------- */
 
-const ratio = s => { const [a, b] = String(s || '').split(/[/:]/).map(Number); return a && b ? a / b : 0; };
-
 async function probe(file) {
   let info;
   try {
@@ -71,27 +70,9 @@ async function probe(file) {
     if (e.code === 'ENOENT') throw new UserError('ffmpeg를 찾을 수 없어요. 터미널에서 winget install Gyan.FFmpeg 로 설치한 뒤 다시 실행하세요.');
     throw new UserError('영상으로 읽을 수 없는 파일이에요. 파일이 손상됐거나 영상이 아닐 수 있어요.');
   }
-  const v = info.streams.find(s => s.codec_type === 'video' && !s.disposition?.attached_pic);
-  if (!v) throw new UserError('이 파일에는 영상이 없어요.');
-  const a = info.streams.find(s => s.codec_type === 'audio');
-  const rot = Math.abs(Number(v.side_data_list?.find(d => d.rotation !== undefined)?.rotation || 0)) % 180 === 90;
-  const sar = ratio(v.sample_aspect_ratio) || 1;
-  let w = Math.round(v.width * sar), h = v.height;
-  if (rot) [w, h] = [h, w];
-  const avg = ratio(v.avg_frame_rate), raw = ratio(v.r_frame_rate);
-  let fps = avg || raw;
-  if (!(fps > 0.5 && fps <= 480)) fps = 30;
-  return {
-    duration: Number(info.format.duration) || 0,
-    container: info.format.format_name,
-    width: w, height: h, square: sar === 1, fps,
-    vfr: !!(avg && raw && Math.abs(avg - raw) / raw > 0.01),
-    vindex: v.index, vcodec: v.codec_name, pixFmt: v.pix_fmt || '',
-    tenbit: /1[02]le|1[02]be|p010/.test(v.pix_fmt || ''),
-    hdr: ['smpte2084', 'arib-std-b67'].includes(v.color_transfer),
-    interlaced: ['tt', 'bb', 'tb', 'bt'].includes(v.field_order),
-    aindex: a ? a.index : null, acodec: a?.codec_name || null,
-  };
+  const m = parseProbe(info);
+  if (!m) throw new UserError('이 파일에는 영상이 없어요.');
+  return m;
 }
 
 async function openFile(file, { caps = {}, uploaded = false, name } = {}) {
@@ -116,7 +97,7 @@ async function openFile(file, { caps = {}, uploaded = false, name } = {}) {
     play: { mode: 'direct', ready: true, progress: 1, error: null },
   };
   media.set(id, m);
-  const plan = playPlan(m, caps);
+  const plan = playPlan(m, caps, src === file ? path.extname(m.name).slice(1).toLowerCase() : 'mkv');
   if (plan !== 'direct') makeProxy(m, plan);
   return m;
 }
@@ -128,34 +109,12 @@ const publicMedia = m => {
 
 /* ---------- 미리보기 ---------- */
 
-// direct: 원본을 그대로 재생 / remux: 화면은 복사하고 그릇만 mp4로 / encode: 가벼운 미리보기를 새로 만든다
-function playPlan(m, caps) {
-  const okVideo =
-    (m.vcodec === 'h264' && ['yuv420p', 'yuvj420p'].includes(m.pixFmt)) ||
-    ['vp8', 'vp9'].includes(m.vcodec) || (m.vcodec === 'av1' && caps.av1) ||
-    (m.vcodec === 'hevc' && caps.hevc && /^yuvj?420p/.test(m.pixFmt));
-  if (!okVideo || m.interlaced) return 'encode';
-  const okAudio = !m.acodec || ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(m.acodec);
-  const okBox = /mp4|mov/.test(m.container) || (path.extname(m.name).toLowerCase() === '.webm' && !m.src.endsWith('-fixed.mkv'));
-  if (okBox && okAudio) return 'direct';
-  return m.vcodec === 'vp8' ? 'encode' : 'remux';
-}
-
-const TONEMAP = 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv';
-
 async function makeProxy(m, plan) {
   const out = path.join(TMP, `${m.id}-${plan}.mp4`);
   m.play = { mode: 'proxy', ready: false, progress: 0, error: null };
-  const audio = m.aindex !== null ? ['-map', `0:${m.aindex}`, '-c:a', 'aac', '-b:a', '160k', '-ac', '2'] : [];
-  const short = Math.min(m.height, m.width, 720);
-  const k = short / Math.min(m.width, m.height);
-  const vf = [m.interlaced && 'bwdif=mode=send_frame', `scale=${even(m.width * k)}:${even(m.height * k)}`, 'setsar=1', m.hdr && TONEMAP, 'format=yuv420p'];
-  const video = plan === 'remux'
-    ? ['-c:v', 'copy', ...(m.vcodec === 'hevc' ? ['-tag:v', 'hvc1'] : [])]
-    : ['-vf', vf.filter(Boolean).join(','), '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-g', '24'];
   let last = 0;
   try {
-    await ffmpeg(['-i', m.src, '-map', `0:${m.vindex}`, ...video, ...audio, '-sn', '-dn', '-map_chapters', '-1', '-movflags', '+faststart', out], {
+    await ffmpeg(proxyArgs(m, plan, out), {
       duration: m.duration,
       onProgress: p => {
         m.play.progress = p;
@@ -171,8 +130,6 @@ async function makeProxy(m, plan) {
   }
   emit('play', { id: m.id, play: m.play });
 }
-
-const even = n => Math.max(2, Math.round(n / 2) * 2);
 
 // 썸네일: 최근에 요청한 것부터 처리하고, 요청이 취소되면 건너뛴다.
 const thumbQueue = [];
@@ -214,23 +171,17 @@ function thumb(m, t, h, exact, res) {
 // 파형: 1초에 100칸, 칸마다 최대 음량(0~255)
 function peaks(m) {
   m.peaks ??= (async () => {
-    const PER = 80; // 8000Hz / 100
-    const out = [];
-    let max = 0, n = 0, carry = null;
-    await run('ffmpeg', ['-v', 'error', '-nostdin', '-i', m.src, '-map', `0:${m.aindex}`, '-ac', '1', '-ar', '8000',
-      '-af', 'aresample=async=1:first_pts=0', '-f', 's16le', 'pipe:1'], {
+    const reader = peakReader();
+    let carry = null;
+    await run('ffmpeg', ['-v', 'error', '-nostdin', ...peakArgs(m, 'pipe:1')], {
       onStdout: d => {
         if (carry) { d = Buffer.concat([carry, d]); carry = null; }
         const end = d.length & ~1;
         if (end < d.length) carry = d.subarray(end);
-        for (let i = 0; i < end; i += 2) {
-          const s = Math.abs(d.readInt16LE(i));
-          if (s > max) max = s;
-          if (++n === PER) { out.push(Math.min(255, max >> 7)); max = 0; n = 0; }
-        }
+        for (let i = 0; i < end; i += 2) reader.push(d.readInt16LE(i));
       },
     });
-    return Buffer.from(out);
+    return Buffer.from(reader.out);
   })().catch(e => { m.peaks = null; throw e; });
   return m.peaks;
 }
@@ -255,7 +206,7 @@ function addJob(body) {
     .map(([s, e]) => [Math.max(0, Number(s)), Math.min(m.duration, Number(e))])
     .filter(([s, e]) => e - s > 0.001);
   if (!segs.length) throw new UserError('내보낼 부분이 없어요. 남겨둔 조각이 있는지 확인하세요.');
-  const name = String(body.name || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/[. ]+$/, '').trim() || '내보낸 영상';
+  const name = cleanName(body.name);
   const dir = String(body.dir || m.dir);
   if (!fs.existsSync(dir)) throw new UserError('저장할 폴더를 찾을 수 없어요. 저장 위치를 다시 골라주세요.');
   const outs = body.separate && segs.length > 1
@@ -278,6 +229,7 @@ async function pumpJobs() {
     const { job, m, opt, outs, dir } = queue.shift();
     if (job.status === 'cancel') continue;
     job.status = 'run';
+    emit('job', job);
     const work = await fsp.mkdtemp(path.join(TMP, 'job-'));
     const total = outs.reduce((a, o) => a + o.segs.reduce((b, [s, e]) => b + e - s, 0), 0);
     let done = 0, last = 0, part = null;
@@ -286,7 +238,7 @@ async function pumpJobs() {
         const ext = FORMATS[opt.format].ext;
         part = path.join(dir, `.cut-${job.id}.part.${ext}`);
         const len = o.segs.reduce((b, [s, e]) => b + e - s, 0);
-        const limit = opt.rate === 'size' && !FORMATS[opt.format].image && !FORMATS[opt.format].audio && !['copy', 'prores'].includes(opt.codec) ? Number(opt.sizeMB) * 1e6 : Infinity;
+        const limit = sizeLimit(FORMATS[opt.format], opt);
         let shrink = 1;
         // 용량을 넘기면 비트레이트를 낮춰 최대 세 번까지 다시 맞춘다.
         for (let attempt = 0; attempt < 4; attempt++) {
