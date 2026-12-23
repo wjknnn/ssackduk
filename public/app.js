@@ -216,6 +216,44 @@ function tick() {
 }
 video.addEventListener('ended', () => { S.stopAt = null; seek(S.m.duration); });
 
+/* ---------- 장면 복사 ---------- */
+
+// 지금 보이는 프레임을 원본 크기 PNG로 만든다.
+async function grabFrame() {
+  const m = S.m, last = Math.max(0, m.duration - frame());
+  // 원본을 바로 틀고 있으면 화면에 보이는 그 프레임을 그대로 쓴다.
+  if (m.play.ready && m.play.mode === 'direct') {
+    while (wanted !== null || video.seeking || video.readyState < 2) await new Promise(ok => setTimeout(ok, 15));
+    const c = document.createElement('canvas');
+    c.width = video.videoWidth;
+    c.height = video.videoHeight;
+    c.getContext('2d').drawImage(video, 0, 0);
+    return new Promise((ok, no) => c.toBlob(b => (b ? ok(b) : no(new Error('장면을 읽지 못했어요.'))), 'image/png'));
+  }
+  const t = video.paused ? S.t : Math.floor(video.currentTime * m.fps + .01) / m.fps;
+  return engine.frame(m, Math.min(t, last));
+}
+async function capture() {
+  if (capture.busy) return;
+  if (!navigator.clipboard?.write || !window.ClipboardItem) return toast('이 브라우저는 이미지 복사를 지원하지 않아요. Chrome이나 Edge에서 열어주세요.');
+  capture.busy = true;
+  const stage = $('#stage');
+  stage.classList.remove('shot');
+  void stage.offsetWidth;
+  stage.classList.add('shot');
+  let failed = null;
+  const png = grabFrame().catch(e => { failed = e; throw e; });
+  png.catch(() => {});
+  try {
+    // 누른 순간의 권한이 유지되도록 완성된 이미지 대신 약속(Promise)을 넘긴다.
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    toast('장면을 복사했어요. 원하는 곳에 붙여넣으세요.');
+  } catch (e) {
+    console.warn(e);
+    toast(failed?.message || '클립보드에 넣지 못했어요. 이 창을 한 번 클릭한 뒤 다시 해보세요.');
+  } finally { capture.busy = false; }
+}
+
 /* ---------- 편집 ---------- */
 
 const snap = () => JSON.stringify({ segs: S.segs, range: S.range });
@@ -530,7 +568,7 @@ $('#volume').addEventListener('input', e => setVol(Number(e.target.value), false
 const ACT = {
   open: openPick, export: togglePanel, closePanel: togglePanel, keys: () => $('#keys').showModal(),
   play: () => (video.paused ? play() : pause()), stepBack: () => step(-frame()), stepFwd: () => step(frame()),
-  split, remove, undo: () => travel(S.undo, S.redo), redo: () => travel(S.redo, S.undo),
+  split, remove, capture, undo: () => travel(S.undo, S.redo), redo: () => travel(S.redo, S.undo),
   mute: () => setVol(video.volume || 1, !video.muted), zoomIn: () => tl.zoom(1.6), zoomOut: () => tl.zoom(1 / 1.6), fit: () => tl.fit(),
   markIn, markOut, clearRange, keepRange, playRange: () => S.range && play(S.range.a, S.range.b),
   where: guard(async () => {
@@ -584,7 +622,7 @@ document.addEventListener('keydown', e => {
   if (el.matches('input:not([type=radio]):not([type=checkbox]):not([type=range]), select')) { if (e.key === 'Escape') el.blur(); return; }
   const onControl = el.matches('button, input');
   const map = ctrl
-    ? { KeyZ: () => (e.shiftKey ? ACT.redo() : ACT.undo()), KeyY: ACT.redo }
+    ? { KeyZ: () => (e.shiftKey ? ACT.redo() : ACT.undo()), KeyY: ACT.redo, ...(String(getSelection()) ? {} : { KeyC: capture }) }
     : {
       KeyS: split, Delete: remove, Backspace: remove, KeyI: markIn, KeyO: markOut, KeyM: ACT.mute, KeyK: ACT.play,
       ArrowUp: () => jump(-1), ArrowDown: () => jump(1),
@@ -597,7 +635,7 @@ document.addEventListener('keydown', e => {
     };
   if (onControl && ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) return;
   // 한글 입력 상태에서도 되도록 글자가 아니라 키 위치(code)로 확인한다.
-  if (map[e.code]) { e.preventDefault(); if (!(e.repeat && ['Space', 'KeyS', 'Delete', 'Backspace', 'KeyM', 'KeyK'].includes(e.code))) map[e.code](); }
+  if (map[e.code]) { e.preventDefault(); if (!(e.repeat && ['Space', 'KeyS', 'Delete', 'Backspace', 'KeyM', 'KeyK', 'KeyC'].includes(e.code))) map[e.code](); }
 });
 
 // 끌어다 놓기

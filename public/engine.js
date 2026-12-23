@@ -33,6 +33,12 @@ export const engine = {
     signal?.addEventListener('abort', () => { img.src = ''; });
     img.src = `/api/media/${m.id}/thumb?t=${t.toFixed(3)}&h=${h}&exact=${exact}`;
   }),
+  async frame(m, t) {
+    const r = await fetch(`/api/media/${m.id}/frame?t=${t.toFixed(4)}`).catch(() => null);
+    if (!r) throw new Error(LOST);
+    if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || '장면을 읽지 못했어요. 프로그램을 껐다 켠 뒤 다시 해보세요.');
+    return r.blob();
+  },
   async peaks(m) { const r = await fetch(`/api/media/${m.id}/peaks`); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; },
   codecs: (m, list) => list,
   fast: () => false,

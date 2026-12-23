@@ -3,7 +3,7 @@
 import * as MB from '/vendor/mediabunny.js';
 import { ffmpeg, FF_MAX } from '/ffmpeg.js';
 import { planExport, FORMATS } from '/encode.js';
-import { parseProbe, playPlan, proxyArgs, peakReader, peakArgs, sizeLimit, cleanName, even } from '/media.js';
+import { parseProbe, playPlan, proxyArgs, frameArgs, peakReader, peakArgs, sizeLimit, cleanName, even } from '/media.js';
 
 let emit = () => {};
 const jobs = new Map();
@@ -162,6 +162,25 @@ async function snap({ m, t, h, exact }) {
 async function thumb(m, t, h, exact, signal) {
   if (!m.nat && !m.proxy) { await m.proxied; if (!m.proxy) return null; }
   return new Promise((ok, no) => { wants.push({ m, t, h, exact, signal, ok, no }); pump(); });
+}
+
+// 원본 크기 그대로의 프레임 하나(PNG)
+async function frame(m, t) {
+  if (m.nat) {
+    const s = await new MB.VideoSampleSink(m.nat.v).getSample(t + m.nat.t0 + .001);
+    if (s) {
+      const c = new OffscreenCanvas(m.width, m.height);
+      s.draw(c.getContext('2d'), 0, 0, m.width, m.height);
+      s.close();
+      return c.convertToBlob({ type: 'image/png' });
+    }
+  }
+  const f = await forFF(m);
+  for (const back of [0, 1 / m.fps, 2 / m.fps, 3 / m.fps, .2, .5, 2]) {
+    const blob = await ffmpeg.run(m, frameArgs(f, Math.max(0, t - back), 'frame.png'), { out: 'frame.png' });
+    if (blob.size) return new Blob([blob], { type: 'image/png' });
+  }
+  throw new Error('이 위치의 장면을 읽지 못했어요. 조금 옮겨서 다시 해보세요.');
 }
 
 async function peaks(m) {
@@ -419,7 +438,7 @@ export const engine = {
   restore: async () => { throw new Error('restore'); },
   videoURL: m => m.url,
   fallback: async m => makeProxy(m, 'encode'),
-  thumb, peaks, codecs, fast,
+  thumb, frame, peaks, codecs, fast,
   export: exportVideo,
   async cancel(id) {
     const job = jobs.get(id);

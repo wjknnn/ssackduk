@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { planExport, FORMATS } from './encode.js';
-import { parseProbe, playPlan, proxyArgs, peakReader, peakArgs, sizeLimit, cleanName, even, TONEMAP } from './media.js';
+import { parseProbe, playPlan, proxyArgs, frameArgs, peakReader, peakArgs, sizeLimit, cleanName, even, TONEMAP } from './media.js';
 
 const PORT = Number(process.env.CUT_PORT || 4717);
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -413,7 +413,7 @@ async function route(req, res) {
     }
     return json(res, {});
   }
-  m = /^\/api\/media\/(\w+)(?:\/(video|thumb|peaks|proxy))?$/.exec(p);
+  m = /^\/api\/media\/(\w+)(?:\/(video|thumb|frame|peaks|proxy))?$/.exec(p);
   if (m) {
     const item = getMedia(m[1]);
     if (!m[2]) return json(res, publicMedia(item));
@@ -421,6 +421,18 @@ async function route(req, res) {
     if (m[2] === 'thumb') {
       const t = Math.max(0, Math.min(item.duration, Number(q.get('t')) || 0));
       return thumb(item, t, even(Math.max(40, Math.min(720, Number(q.get('h')) || 90))), q.get('exact') === '1', res);
+    }
+    if (m[2] === 'frame') {
+      const t = Math.max(0, Math.min(item.duration, Number(q.get('t')) || 0));
+      let buf;
+      // 소리가 더 긴 영상의 끝처럼 프레임이 없는 위치면 조금씩 앞으로 가며 찾는다.
+      for (const back of [0, 1 / item.fps, 2 / item.fps, 3 / item.fps, 0.2, 0.5, 2]) {
+        buf = await run('ffmpeg', ['-v', 'error', '-nostdin', ...frameArgs(item, Math.max(0, t - back), 'pipe:1')]);
+        if (buf.length) break;
+      }
+      if (!buf.length) throw new UserError('이 위치의 장면을 읽지 못했어요. 조금 옮겨서 다시 해보세요.');
+      if (!res.destroyed) res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(buf);
+      return;
     }
     if (m[2] === 'peaks') {
       if (item.aindex === null) { res.writeHead(204).end(); return; }

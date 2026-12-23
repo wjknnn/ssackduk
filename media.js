@@ -56,6 +56,14 @@ export function proxyArgs(m, plan, out, short = 720) {
   return ['-i', m.src, '-map', `0:${m.vindex}`, ...video, ...audio, '-sn', '-dn', '-map_chapters', '-1', '-movflags', '+faststart', out];
 }
 
+/** t초의 프레임 하나를 원본 크기 PNG로 뽑는 ffmpeg 인자 */
+export function frameArgs(m, t, out) {
+  const at = Math.max(0, t - 0.002);
+  const pre = /mpeg/.test(m.container) ? Math.min(at, 8) : 0; // TS, VOB는 탐색이 정확하지 않아 앞에서부터 읽는다
+  const vf = [pre && `trim=start=${pre.toFixed(4)}`, m.interlaced && 'bwdif=mode=send_frame', !m.square && `scale=${m.width}:${m.height},setsar=1`, m.hdr && TONEMAP, 'format=rgb24'];
+  return ['-ss', (at - pre).toFixed(4), '-i', m.src, '-map', `0:${m.vindex}`, '-frames:v', '1', '-vf', vf.filter(Boolean).join(','), '-c:v', 'png', '-f', 'image2pipe', out];
+}
+
 /** 파형: 8000Hz 16비트 모노 소리를 1초에 100칸으로 줄인다. */
 export function peakReader() {
   const out = [];

@@ -21,6 +21,7 @@
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M5 12.5a7 7 0 1 1 2.200 5.100M5 7v5.5h5.5"/></symbol>
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5 4.5 9l4 4M5 9h9a5 5 0 0 1 0 10h-3"/></symbol>
   <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15.5 5 4 4-4 4M19 9h-9a5 5 0 0 0 0 10h3"/></symbol>
+  <symbol id="i-shot" viewBox="0 0 24 24"><path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.2"/></symbol>
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></symbol>
   <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
@@ -99,6 +100,7 @@
       <button class="btn" data-act="remove" id="removeBtn" data-tip="지우거나 되살리기|Delete"><svg><use href="#i-trash"/></svg><span>조각 지우기</span></button>
       <button class="btn icon" data-act="undo" aria-label="되돌리기" data-tip="되돌리기|Ctrl Z"><svg><use href="#i-undo"/></svg></button>
       <button class="btn icon" data-act="redo" aria-label="다시 하기" data-tip="다시 하기|Ctrl Shift Z"><svg><use href="#i-redo"/></svg></button>
+      <button class="btn" data-act="capture" id="captureBtn" aria-label="장면 복사" data-tip="지금 장면을 클립보드에 복사|Ctrl C"><svg><use href="#i-shot"/></svg><span>장면 복사</span></button>
     </div>
     <div class="mid">
       <input id="now" class="time" aria-label="재생 위치" data-tip="시간을 입력해 바로 이동" spellcheck="false">
@@ -154,6 +156,7 @@
     <dt><kbd>I</kbd><kbd>O</kbd></dt><dd>구간 시작, 끝 정하기</dd>
     <dt><kbd>Shift</kbd><kbd>Space</kbd></dt><dd>구간 재생</dd>
     <dt><kbd>Esc</kbd></dt><dd>구간 해제</dd>
+    <dt><kbd>Ctrl</kbd><kbd>C</kbd></dt><dd>지금 장면을 클립보드에 복사</dd>
     <dt><kbd>Ctrl</kbd><kbd>Z</kbd></dt><dd>되돌리기</dd>
     <dt><kbd>Ctrl</kbd>휠</dt><dd>타임라인 확대, 축소</dd>
     <dt><kbd>Ctrl</kbd><kbd>E</kbd></dt><dd>내보내기</dd>
