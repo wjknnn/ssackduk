@@ -426,8 +426,13 @@ export const engine = {
   // 상태가 바뀐 걸 비교할 수 있게 복사본을 넘긴다.
   listen(fn) { emit = (type, d) => fn(type, type === 'job' ? { ...d } : d); },
   pick: (caps, loading) => new Promise((ok, no) => {
+    // 페이지에 붙여두지 않으면 고르는 사이에 브라우저가 요소를 정리해 선택이 사라질 수 있다.
+    document.querySelector('#picker')?.remove();
     const i = document.createElement('input');
+    i.id = 'picker';
     i.type = 'file';
+    i.hidden = true;
+    document.body.append(i);
     i.accept = 'video/*,.mkv,.avi,.wmv,.flv,.ts,.mts,.m2ts,.vob,.mxf,.rm,.rmvb,.asf,.ogv,.mpg,.gif';
     i.oncancel = () => ok(null);
     i.onchange = () => { if (!i.files[0]) return ok(null); loading('영상을 읽고 있어요'); openFile(i.files[0], caps, loading).then(ok, no); };
