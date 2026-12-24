@@ -48,6 +48,8 @@ export class Timeline extends View {
   private drag: Drag | null = null;
   /** 지난번에 그린 컷들의 위치. 컷이 밀려날 때 부드럽게 움직이는 데 쓴다. */
   private shown: { s: number; e: number; t: number }[] = [];
+  /** 지난번에 그린 시각 */
+  private last = 0;
   /** 화면을 부드럽게 옮길 목표 */
   private glide: number | null = null;
   /** 방금 살린 부분을 잠깐 밝게 */
@@ -232,6 +234,9 @@ export class Timeline extends View {
     const order = clips.map((_, i) => i);
     if (up) { order.splice(up.i, 1); order.splice(up.to, 0, up.i); }
     const jump = still.matches || drag?.type === 'head' || drag?.type === 'tail';
+    // 화면 갱신이 느리거나 빠른 컴퓨터에서도 같은 시간 안에 도착한다.
+    const now = performance.now(), pull = 1 - Math.exp(-Math.min(200, Math.max(8, now - this.last)) / 48);
+    this.last = now;
     let at = 0, moving = false;
     const out = order.map(i => {
       const c = clips[i], goal = at;
@@ -243,11 +248,11 @@ export class Timeline extends View {
       const from = old.t + c.s - old.s;
       if (Math.abs(goal - from) * this.pps < .5) return { c, i, t: goal };
       moving = true;
-      return { c, i, t: from + (goal - from) * .28 };
+      return { c, i, t: from + (goal - from) * pull };
     });
     this.shown = out.map(({ c, t }) => ({ s: c.s, e: c.e, t }));
     if (this.glide !== null) {
-      this.left += (this.glide - this.left) * .28;
+      this.left += (this.glide - this.left) * pull;
       if (Math.abs(this.glide - this.left) < .5) { this.left = this.glide; this.glide = null; }
       moving = true;
     }

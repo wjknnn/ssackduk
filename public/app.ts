@@ -800,7 +800,7 @@ document.addEventListener('keydown', e => {
     }
     : {
       KeyS: split, Delete: remove, Backspace: remove, KeyI: markIn, KeyO: markOut, KeyM: ACT.mute, KeyK: ACT.play, KeyF: toggleFull,
-      Enter: () => S.open && restore(),
+      Enter: () => S.open && restore(), NumpadEnter: () => S.open && restore(),
       ArrowUp: () => jump(-1), ArrowDown: () => jump(1),
       ArrowLeft: () => step(e.shiftKey ? -1 : -frame()), ArrowRight: () => step(e.shiftKey ? 1 : frame()),
       Home: toStart, End: toEnd,
@@ -814,9 +814,9 @@ document.addEventListener('keydown', e => {
       },
       Slash: () => e.shiftKey && ACT.keys(),
     };
-  if (onControl && ['Enter', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) return;
+  if (onControl && ['Enter', 'NumpadEnter', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) return;
   // 한글 입력 상태에서도 되도록 글자가 아니라 키 위치(code)로 확인한다.
-  if (map[e.code]) { e.preventDefault(); if (!(e.repeat && ['Space', 'KeyS', 'Delete', 'Backspace', 'KeyM', 'KeyK', 'KeyC', 'KeyF', 'Enter'].includes(e.code))) map[e.code](); }
+  if (map[e.code]) { e.preventDefault(); if (!(e.repeat && ['Space', 'KeyS', 'Delete', 'Backspace', 'KeyM', 'KeyK', 'KeyC', 'KeyF', 'Enter', 'NumpadEnter'].includes(e.code))) map[e.code](); }
 });
 
 // 끌어다 놓기

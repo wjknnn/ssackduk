@@ -13,19 +13,24 @@ export const macPath = (current = ''): string => [
   '/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin',
 ].join(':');
 
-// 취소(-128)는 빈 값으로 돌려준다. 경로는 명령에 섞지 않고 인자로 넘긴다.
-const script = (choose: string): string => `on run argv
-  activate
-  try
-    return POSIX path of (${choose})
-  on error number -128
-    return ""
-  end try
-end run`;
+// Mac 기본 파일 창을 띄운다. 브라우저 앞으로 나와 키보드 입력을 바로 받게 하고, 취소하면 빈 값을 돌려준다.
+const PANEL = `function run([kind, message, dir]) {
+  ObjC.import('AppKit');
+  const app = $.NSApplication.sharedApplication, p = $.NSOpenPanel.openPanel;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  p.canChooseFiles = kind === 'file';
+  p.canChooseDirectories = kind === 'folder';
+  p.canCreateDirectories = true;
+  p.message = $(message);
+  if (dir) p.directoryURL = $.NSURL.fileURLWithPath($(dir));
+  app.activateIgnoringOtherApps(true);
+  return p.runModal == $.NSModalResponseOK ? ObjC.unwrap(p.URL.path) : '';
+}`;
+const panel = (...args: string[]): string[] => ['-l', 'JavaScript', '-e', PANEL, ...args];
 
-export const openArgs = (): string[] => ['-e', script('choose file with prompt "열 영상을 고르세요"')];
+export const openArgs = (): string[] => panel('file', '열 영상을 고르세요');
 
 export function folderArgs(dir: string): string[] {
   const start = [dir, path.join(os.homedir(), 'Movies'), os.homedir()].find(d => fs.existsSync(d)) ?? '/';
-  return ['-e', script('choose folder with prompt "저장할 폴더를 고르세요" default location (POSIX file (item 1 of argv) as alias)'), start];
+  return panel('folder', '저장할 폴더를 고르세요', start);
 }
