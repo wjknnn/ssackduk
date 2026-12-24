@@ -52,7 +52,7 @@ Both versions look the same. The web version processes video in the browser, whi
 | Output size | Up to about 2 GB for some formats | No limit |
 | Save location | Downloads folder | Any folder |
 
-The web version has only been tested in Chrome on desktop. It may not work properly in Safari, Firefox, or mobile browsers.
+The web version has been tested in Chrome on desktop and Safari on macOS. It may not work properly in Firefox or mobile browsers.
 
 ### Running the desktop version
 
