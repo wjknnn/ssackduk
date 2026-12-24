@@ -1,4 +1,5 @@
 import { sizeOf, Timeline } from './timeline.ts';
+import { MAC, macKeys } from './keys.ts';
 import { engine } from './engine.ts'; // 로컬은 서버, 웹 배포판은 브라우저 안에서 처리한다
 import type { Caps, Codec, ExportOptions, Format, Job, JobStatus, Media, RateMode, Segment, Span, Speed, State } from '../types.ts';
 
@@ -655,6 +656,8 @@ for (const [id, use] of TIME_FIELDS) {
   });
 }
 
+const toStart = () => { pause(); seek(0); tl.follow(0); };
+const toEnd = () => { pause(); seek(media().duration); tl.follow(S.t); };
 document.addEventListener('keydown', e => {
   if ($<HTMLDialogElement>('#keys').open || !$('#loading').hidden) return;
   const ctrl = e.ctrlKey || e.metaKey;
@@ -665,12 +668,16 @@ document.addEventListener('keydown', e => {
   if (el.matches('input:not([type=radio]):not([type=checkbox]):not([type=range]), select')) { if (e.key === 'Escape') el.blur(); return; }
   const onControl = el.matches('button, input');
   const map: Record<string, () => unknown> = ctrl
-    ? { KeyZ: () => (e.shiftKey ? ACT.redo() : ACT.undo()), KeyY: ACT.redo, ...(String(getSelection()) ? {} : { KeyC: capture }) }
+    ? {
+      KeyZ: () => (e.shiftKey ? ACT.redo() : ACT.undo()), KeyY: ACT.redo, ...(String(getSelection()) ? {} : { KeyC: capture }),
+      // MacBook에는 Home, End 키가 없고, 그대로 두면 브라우저가 이전 페이지로 가버린다.
+      ...(MAC && { ArrowLeft: toStart, ArrowRight: toEnd }),
+    }
     : {
       KeyS: split, Delete: remove, Backspace: remove, KeyI: markIn, KeyO: markOut, KeyM: ACT.mute, KeyK: ACT.play,
       ArrowUp: () => jump(-1), ArrowDown: () => jump(1),
       ArrowLeft: () => step(e.shiftKey ? -1 : -frame()), ArrowRight: () => step(e.shiftKey ? 1 : frame()),
-      Home: () => { pause(); seek(0); tl.follow(0); }, End: () => { pause(); seek(media().duration); tl.follow(S.t); },
+      Home: toStart, End: toEnd,
       Equal: ACT.zoomIn, NumpadAdd: ACT.zoomIn, Minus: ACT.zoomOut, NumpadSubtract: ACT.zoomOut, Digit0: ACT.fit, Numpad0: ACT.fit,
       Space: () => (e.shiftKey && S.range ? ACT.playRange() : ACT.play()),
       Escape: () => (S.range ? clearRange() : !$('#panel').hidden && togglePanel()),
@@ -690,6 +697,8 @@ addEventListener('dragover', e => { e.preventDefault(); moveFilm(e); });
 addEventListener('drop', e => { e.preventDefault(); depth = 0; dragUI(false); const f = e.dataTransfer?.files[0]; if (f) openDrop(f); });
 const moveFilm = (e: MouseEvent) => { if (!S.m) document.body.style.setProperty('--x', `${e.clientX}px`); };
 addEventListener('pointermove', moveFilm);
+
+if (MAC) macKeys();
 
 // 도움말 풍선
 {

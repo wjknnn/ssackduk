@@ -34,13 +34,13 @@
 | `Ctrl` + `Z` | 되돌리기 |
 | `Ctrl` + `E` | 내보내기 |
 
-나머지 단축키는 편집 화면에서 `?`를 누르면 볼 수 있습니다.
+Mac에서는 `Ctrl` 대신 `⌘`를 누르세요. 나머지 단축키는 편집 화면에서 `?`를 누르면 볼 수 있습니다.
 
 ## 웹 버전과 PC 버전
 
 화면은 똑같습니다. 웹 버전은 브라우저가, PC 버전은 컴퓨터에 설치된 ffmpeg가 영상을 처리합니다. 가끔 쓴다면 웹 버전으로 충분하고, 큰 파일이나 AVI, WMV, ProRes를 자주 다룬다면 PC 버전이 빠릅니다.
 
-| | 웹 | PC (Windows) |
+| | 웹 | PC (Windows, Mac) |
 |---|---|---|
 | MP4, MOV 등 흔한 영상 | 빠름 | 빠름 |
 | AVI, WMV, ProRes 등 | 느림 | 빠름 |
@@ -51,7 +51,11 @@
 
 ### PC 버전 실행하기
 
-1. Node.js(22.18 이상)와 ffmpeg(7 이상)를 설치합니다.
+Node.js(22.18 이상)와 ffmpeg(7 이상)가 필요합니다.
+
+**Windows**
+
+1. 필요한 프로그램을 설치합니다.
 
    ```
    winget install OpenJS.NodeJS
@@ -59,6 +63,23 @@
    ```
 
 2. 이 저장소를 내려받아 `ssackduk.cmd`를 더블클릭합니다. 영상 파일을 `ssackduk.cmd` 위로 끌어다 놓아도 열립니다.
+
+**Mac**
+
+1. [Homebrew](https://brew.sh)로 필요한 프로그램을 설치합니다. 기본 `ffmpeg`에는 HDR 변환과 WebP 기능이 빠져 있어서 `ffmpeg-full`을 설치해야 합니다.
+
+   ```
+   brew install node ffmpeg-full
+   ```
+
+2. 터미널에서 이 저장소를 내려받아 실행합니다. 다음부터는 Finder에서 `ssackduk.command`를 더블클릭하면 됩니다.
+
+   ```
+   git clone https://github.com/wjknnn/ssackduk.git
+   open ssackduk/ssackduk.command
+   ```
+
+   ZIP으로 내려받으면 macOS가 실행을 막을 수 있으니 `git clone`을 쓰세요.
 
 ## 개발
 
@@ -75,6 +96,7 @@ TypeScript로 만들었고 번들러는 쓰지 않습니다. Node.js가 `.ts` �
 |---|---|
 | `public/` | 편집 화면과 타임라인 |
 | `server.ts` | PC 버전 서버. 내 컴퓨터에서만 접속할 수 있습니다. |
+| `mac.ts` | Mac에서만 다르게 처리하는 부분 |
 | `web/` | 웹 버전 엔진과 빌드 스크립트 |
 | `encode.ts`, `media.ts` | 두 버전이 함께 쓰는 ffmpeg 명령과 영상 분석 |
 | `types.ts` | 공통 타입 |

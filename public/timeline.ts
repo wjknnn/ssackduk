@@ -1,4 +1,5 @@
 // 타임라인: 눈금, 구간 막대, 필름, 파형을 캔버스 하나에 그리고 마우스 조작을 받는다.
+import { MAC } from './keys.ts';
 import type { Engine, Media, Segment, State, Thumb } from '../types.ts';
 
 const RULER = 26, LANE = 22, GAP = 8, SIDE = 16, GRIP = 7;
@@ -62,9 +63,19 @@ export class Timeline {
     cv.addEventListener('wheel', e => {
       e.preventDefault();
       if (!S.m) return;
-      if (e.ctrlKey) this.zoom(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.002)), e.offsetX);
+      // Mac 트랙패드로 벌리고 오므리면 ctrlKey가 켜진 아주 작은 휠 값이 온다.
+      if (e.ctrlKey || e.metaKey) this.zoom(Math.exp(MAC ? clamp(-e.deltaY * 0.01, -0.2, 0.2) : -e.deltaY * (e.deltaMode ? 0.05 : 0.002)), e.offsetX);
       else { this.left += (e.deltaX || e.deltaY) * (e.deltaMode ? 30 : 1); this.bound(); api.paint(); }
     }, { passive: false });
+    // Safari는 벌리고 오므리기를 휠 대신 따로 알려준다.
+    let scale = 1;
+    cv.addEventListener('gesturestart', e => { e.preventDefault(); scale = 1; });
+    cv.addEventListener('gesturechange', e => {
+      e.preventDefault();
+      const g = e as MouseEvent & { scale: number };
+      if (S.m) this.zoom(g.scale / scale, g.clientX - cv.getBoundingClientRect().left);
+      scale = g.scale;
+    });
     document.fonts.ready.then(() => api.paint());
   }
 

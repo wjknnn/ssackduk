@@ -115,7 +115,7 @@ async function openFile(file: File, caps: Caps, loading: Loading): Promise<WebMe
   const nat = await openNative(file);
   if (!nat) loading('이 포맷을 여는 데 필요한 도구를 받고 있어요. 처음 한 번만 받아요.');
   const m: WebMedia = {
-    ...input, name: file.name, size: file.size, dir: '', wc: {}, nat, ...(nat ? nat.info : await probe(input)),
+    ...input, name: file.name.normalize('NFC'), size: file.size, dir: '', wc: {}, nat, ...(nat ? nat.info : await probe(input)),
     play: { mode: 'direct', ready: false, progress: 0, error: null },
   };
   if (!nat) {

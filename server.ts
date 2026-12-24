@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { planExport, FORMATS } from './encode.ts';
 import { parseProbe, playPlan, proxyArgs, frameArgs, peakReader, peakArgs, sizeLimit, cleanName, even, TONEMAP } from './media.ts';
 import { toBrowser } from './strip.ts';
-import type { Caps, EngineEvent, ExportOptions, ExportRequest, Format, Job, Media, PlayPlan, Probe, Source, Span } from './types.ts';
+import { MAC, macPath, openArgs, folderArgs } from './mac.ts';
+import type { Caps, EngineEvent, ExportOptions, ExportRequest, Format, Job, Media, PlayPlan, Probe, SaveTarget, Source, Span } from './types.ts';
 
 type Req = http.IncomingMessage;
 type Res = http.ServerResponse;
@@ -34,6 +35,7 @@ const PORT = Number(process.env.CUT_PORT || 4717);
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const TMP = path.join(os.tmpdir(), `cut-${PORT}`);
 const IDLE_EXIT_MS = 3 * 60_000;
+if (MAC) process.env.PATH = macPath(process.env.PATH);
 
 const media = new Map<string, ServerMedia>();
 const jobs = new Map<string, ServerJob>();
@@ -43,6 +45,12 @@ const children = new Set<ChildProcess>();
 class UserError extends Error {}
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const codeOf = (e: unknown): unknown => (e as { code?: unknown } | null)?.code;
+// 사용자가 직접 풀 수 있는 문제면 방법을 알려준다.
+function hint(why: string): string {
+  if (MAC && /Operation not permitted/i.test(why)) return 'macOS가 이 폴더에 접근하지 못하게 막았어요. 시스템 설정의 개인정보 보호 및 보안, 파일 및 폴더에서 터미널을 허용하세요.';
+  if (/No such filter|Unknown encoder|Filter not found/i.test(why)) return `설치된 ffmpeg에 이 기능이 빠져 있어요.${MAC ? ' 터미널에서 brew install ffmpeg-full 로 설치한 뒤 다시 해보세요.' : ' 전체 기능이 든 ffmpeg로 바꿔 설치하세요.'}`;
+  return '';
+}
 
 /* ---------- 프로세스 ---------- */
 
@@ -88,8 +96,8 @@ async function probe(file: string): Promise<Probe> {
   try {
     info = JSON.parse((await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file])).toString('utf8'));
   } catch (e) {
-    if (codeOf(e) === 'ENOENT') throw new UserError('ffmpeg를 찾을 수 없어요. 터미널에서 winget install Gyan.FFmpeg 로 설치한 뒤 다시 실행하세요.');
-    throw new UserError('영상으로 읽을 수 없는 파일이에요. 파일이 손상됐거나 영상이 아닐 수 있어요.');
+    if (codeOf(e) === 'ENOENT') throw new UserError('ffmpeg를 찾을 수 없어요. 터미널에서 ' + (MAC ? 'brew install ffmpeg-full' : 'winget install Gyan.FFmpeg') + ' 로 설치한 뒤 다시 실행하세요.');
+    throw new UserError(hint(messageOf(e)) || '영상으로 읽을 수 없는 파일이에요. 파일이 손상됐거나 영상이 아닐 수 있어요.');
   }
   const m = parseProbe(info);
   if (!m) throw new UserError('이 파일에는 영상이 없어요.');
@@ -110,9 +118,9 @@ async function openFile(file: string, { caps = {}, uploaded = false, name }: { c
     info = await probe(src);
     if (!info.duration) throw new UserError('영상 길이를 알 수 없는 파일이에요.');
   }
-  const videos = path.join(os.homedir(), 'Videos');
+  const videos = path.join(os.homedir(), MAC ? 'Movies' : 'Videos');
   const m: ServerMedia = {
-    id, src, name: name || path.basename(file), size: st.size,
+    id, src, name: (name || path.basename(file)).normalize('NFC'), size: st.size,
     dir: uploaded ? (fs.existsSync(videos) ? videos : os.homedir()) : path.dirname(file),
     ...info, thumbs: new Map(), peaks: null,
     play: { mode: 'direct', ready: true, progress: 1, error: null },
@@ -147,7 +155,7 @@ async function makeProxy(m: ServerMedia, plan: PlayPlan): Promise<void> {
   } catch (e) {
     if (plan === 'remux') return makeProxy(m, 'encode');
     console.error(messageOf(e));
-    m.play = { mode: 'proxy', ready: false, progress: 0, error: '미리보기를 만들지 못했어요. 파일 일부가 손상됐을 수 있어요.' };
+    m.play = { mode: 'proxy', ready: false, progress: 0, error: hint(messageOf(e)) || '미리보기를 만들지 못했어요. 파일 일부가 손상됐을 수 있어요.' };
   }
   emit({ type: 'play', data: { id: m.id, play: m.play } });
 }
@@ -303,6 +311,7 @@ async function pumpJobs(): Promise<void> {
         job.status = 'fail';
         job.error = /No space left/i.test(why) ? '디스크 공간이 부족해요. 공간을 비우거나 다른 위치에 저장하세요.'
           : /Permission denied/i.test(why) ? '이 폴더에는 저장할 수 없어요. 다른 위치를 골라주세요.'
+          : hint(why) ? hint(why)
           : FORMATS[opt.format].codecs && opt.codec === 'copy' ? '이 영상은 원본 그대로 저장할 수 없어요. 코덱을 H.264로 바꿔보세요.'
           : `인코딩 중에 멈췄어요. ${why.split('\n')[0].slice(0, 160)}`;
       }
@@ -314,7 +323,7 @@ async function pumpJobs(): Promise<void> {
   running = false;
 }
 
-/* ---------- Windows 창 ---------- */
+/* ---------- 파일 창 ---------- */
 
 const PS_HEAD = `[Console]::OutputEncoding=[Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
@@ -323,22 +332,33 @@ $o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true;ShowInTaskbar=
 $o.Show();$o.Activate()
 `;
 let dialogOpen = false;
-async function dialog(script: string, env: Record<string, string>): Promise<string> {
-  if (process.platform !== 'win32') throw new UserError('이 기능은 Windows에서만 쓸 수 있어요. 파일을 창에 끌어다 놓으세요.');
-  if (dialogOpen) throw new UserError('이미 파일 창이 열려 있어요. 작업 표시줄을 확인하세요.');
+async function dialog(cmd: string, args: string[], env?: Record<string, string>): Promise<string> {
+  if (dialogOpen) throw new UserError(`이미 파일 창이 열려 있어요. ${MAC ? '다른 창 뒤에 있는지' : '작업 표시줄을'} 확인하세요.`);
   dialogOpen = true;
   try {
-    return (await run('powershell.exe', ['-NoProfile', '-STA', '-Command', PS_HEAD + script], { env })).toString('utf8').trim();
+    return (await run(cmd, args, { env })).toString('utf8').replace(/[\r\n]+$/, '');
   } finally { dialogOpen = false; }
 }
+function winDialog(script: string, env: Record<string, string>): Promise<string> {
+  if (process.platform !== 'win32') throw new UserError('이 기능은 Windows와 Mac에서만 쓸 수 있어요. 파일을 창에 끌어다 놓으세요.');
+  return dialog('powershell.exe', ['-NoProfile', '-STA', '-Command', PS_HEAD + script], env);
+}
 const EXT = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'wmv', 'flv', 'm4v', 'mpg', 'mpeg', 'ts', 'mts', 'm2ts', '3gp', 'vob', 'ogv', 'mxf', 'asf', 'rm', 'rmvb', 'divx', 'dv', 'gif', 'f4v'];
-const pickOpen = () => dialog(`$d=New-Object System.Windows.Forms.OpenFileDialog
+const pickOpen = async () => MAC ? dialog('osascript', openArgs()) : winDialog(`$d=New-Object System.Windows.Forms.OpenFileDialog
 $d.Title='영상 열기';$d.Filter=$env:CUT_FILTER
 if($d.ShowDialog($o) -eq 'OK'){[Console]::Write($d.FileName)}`, { CUT_FILTER: `영상|${EXT.map(e => '*.' + e).join(';')}|모든 파일|*.*` });
-const pickSave = (dir: string, name: string, ext: string) => dialog(`$d=New-Object System.Windows.Forms.SaveFileDialog
+async function pickSave(dir: string, name: string, ext: string): Promise<SaveTarget | null> {
+  // Mac의 저장 창은 같은 이름이 있으면 덮어쓸지 묻는데, 여기서는 덮어쓰지 않으니 폴더만 고르게 한다.
+  if (MAC) {
+    const to = await dialog('osascript', folderArgs(dir));
+    return to ? { dir: path.resolve(to), name } : null;
+  }
+  const file = await winDialog(`$d=New-Object System.Windows.Forms.SaveFileDialog
 $d.Title='저장 위치';$d.OverwritePrompt=$false;$d.InitialDirectory=$env:CUT_DIR;$d.FileName=$env:CUT_NAME
 $d.Filter=$env:CUT_EXT.ToUpper()+'|*.'+$env:CUT_EXT
 if($d.ShowDialog($o) -eq 'OK'){[Console]::Write($d.FileName)}`, { CUT_DIR: dir, CUT_NAME: name, CUT_EXT: ext });
+  return file ? { dir: path.dirname(file), name: path.basename(file, path.extname(file)) } : null;
+}
 
 /* ---------- HTTP ---------- */
 
@@ -385,6 +405,7 @@ const SCRIPTS: Record<string, string> = {
   '/app.js': path.join(PUBLIC, 'app.ts'),
   '/engine.js': path.join(PUBLIC, 'engine.ts'),
   '/timeline.js': path.join(PUBLIC, 'timeline.ts'),
+  '/keys.js': path.join(PUBLIC, 'keys.ts'),
 };
 const scripts = new Map<string, { at: number; code: string }>();
 async function sendScript(res: Res, file: string): Promise<void> {
@@ -441,8 +462,7 @@ async function route(req: Req, res: Res): Promise<void> {
   }
   if (key === 'POST /api/pick-save') {
     const b = await readJson<{ dir: string; name: string; format: Format }>(req);
-    const file = await pickSave(String(b.dir), String(b.name), (b.format && FORMATS[b.format]?.ext) || 'mp4');
-    return json(res, file ? { dir: path.dirname(file), name: path.basename(file, path.extname(file)) } : null);
+    return json(res, await pickSave(String(b.dir), String(b.name), (b.format && FORMATS[b.format]?.ext) || 'mp4'));
   }
   if (key === 'POST /api/export') return json(res, addJob(await readJson<ExportRequest & { media: string }>(req)));
 
@@ -453,7 +473,8 @@ async function route(req: Req, res: Res): Promise<void> {
     if (m[2] === 'cancel' && ['wait', 'run'].includes(job.status)) { job.status = 'cancel'; job.kill?.(); emitJob(job); }
     if (m[2] === 'reveal' && job.files[0]) {
       if (!fs.existsSync(job.files[0])) throw new UserError('파일이 그 위치에 없어요. 옮겼거나 지운 것 같아요.');
-      spawn('explorer.exe', [`/select,"${job.files[0]}"`], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+      const [cmd, args] = MAC ? ['open', ['-R', job.files[0]]] as const : ['explorer.exe', [`/select,"${job.files[0]}"`]] as const;
+      spawn(cmd, args, { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
     }
     return json(res, {});
   }
@@ -496,7 +517,7 @@ const server = http.createServer((req, res) => {
   route(req, res).catch(e => {
     if (!(e instanceof UserError)) console.error(e);
     if (res.headersSent) res.destroy();
-    else json(res, { error: e instanceof UserError ? e.message : '문제가 생겼어요. 다시 시도해주세요.' }, e instanceof UserError ? 400 : 500);
+    else json(res, { error: e instanceof UserError ? e.message : hint(messageOf(e)) || '문제가 생겼어요. 다시 시도해주세요.' }, e instanceof UserError ? 400 : 500);
   });
 });
 server.requestTimeout = 0; // 큰 파일을 끌어다 놓을 때 끊기지 않게

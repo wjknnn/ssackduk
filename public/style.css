@@ -13,7 +13,7 @@
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
-body { background: var(--black); color: var(--white); font: 450 13px/1.45 "Wanted Sans", "Malgun Gothic", sans-serif; font-feature-settings: "tnum"; overflow: hidden; -webkit-font-smoothing: antialiased; user-select: none; }
+body { background: var(--black); color: var(--white); font: 450 13px/1.45 "Wanted Sans", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; font-feature-settings: "tnum"; overflow: hidden; -webkit-font-smoothing: antialiased; user-select: none; }
 button, input, select { font: inherit; color: inherit; font-feature-settings: inherit; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; flex: none; }
 symbol [fill] { stroke: none; }

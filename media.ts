@@ -99,4 +99,4 @@ export function sizeLimit(format: { codecs?: unknown }, opt: ExportOptions): num
   return opt.rate === 'size' && format.codecs && !['copy', 'prores'].includes(opt.codec) ? Number(opt.sizeMB) * 1e6 : Infinity;
 }
 
-export const cleanName = (s: unknown): string => String(s || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/[. ]+$/, '').trim() || '내보낸 영상';
+export const cleanName = (s: unknown): string => String(s || '').normalize('NFC').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/[. ]+$/, '').trim() || '내보낸 영상';

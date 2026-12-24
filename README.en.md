@@ -36,13 +36,13 @@ The name comes from *ssakduk* (싹둑), the Korean word for the sound of a clean
 | `Ctrl` + `Z` | Undo |
 | `Ctrl` + `E` | Export |
 
-Press `?` in the editor to see the rest.
+On a Mac, use `⌘` instead of `Ctrl`. Press `?` in the editor to see the rest.
 
 ## Web and desktop versions
 
 Both versions look the same. The web version processes video in the browser, while the desktop version uses the ffmpeg installed on your computer. The web version is fine for occasional use. If you often work with large files or with AVI, WMV, or ProRes, the desktop version is faster.
 
-| | Web | Desktop (Windows) |
+| | Web | Desktop (Windows, Mac) |
 |---|---|---|
 | Common formats such as MP4 and MOV | Fast | Fast |
 | AVI, WMV, ProRes, and similar | Slow | Fast |
@@ -53,7 +53,11 @@ The web version has only been tested in Chrome on desktop. It may not work prope
 
 ### Running the desktop version
 
-1. Install Node.js (22.18 or later) and ffmpeg (7 or later).
+You need Node.js (22.18 or later) and ffmpeg (7 or later).
+
+**Windows**
+
+1. Install the required programs.
 
    ```
    winget install OpenJS.NodeJS
@@ -61,6 +65,23 @@ The web version has only been tested in Chrome on desktop. It may not work prope
    ```
 
 2. Download this repository and double-click `ssackduk.cmd`. You can also drop a video file onto it.
+
+**Mac**
+
+1. Install the required programs with [Homebrew](https://brew.sh). Use `ffmpeg-full`, because the regular `ffmpeg` formula leaves out HDR conversion and WebP.
+
+   ```
+   brew install node ffmpeg-full
+   ```
+
+2. Download and start the app from Terminal. After that, you can double-click `ssackduk.command` in Finder.
+
+   ```
+   git clone https://github.com/wjknnn/ssackduk.git
+   open ssackduk/ssackduk.command
+   ```
+
+   Use `git clone` rather than the ZIP download, which macOS may refuse to run.
 
 ## Development
 
@@ -77,6 +98,7 @@ The project is written in TypeScript and doesn't use a bundler. Node.js runs the
 |---|---|
 | `public/` | Editor interface and timeline |
 | `server.ts` | Desktop server, reachable only from your own computer |
+| `mac.ts` | Mac-specific handling |
 | `web/` | Web engine and build script |
 | `encode.ts`, `media.ts` | ffmpeg commands and video analysis shared by both versions |
 | `types.ts` | Shared types |
