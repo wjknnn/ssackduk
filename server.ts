@@ -401,12 +401,7 @@ async function sendFile(req: Req, res: Res, file: string, headers: http.Outgoing
 }
 
 // 화면 코드는 TypeScript라서 보낼 때 타입을 지운다. 파일이 바뀌면 다시 만든다.
-const SCRIPTS: Record<string, string> = {
-  '/app.js': path.join(PUBLIC, 'app.ts'),
-  '/engine.js': path.join(PUBLIC, 'engine.ts'),
-  '/timeline.js': path.join(PUBLIC, 'timeline.ts'),
-  '/keys.js': path.join(PUBLIC, 'keys.ts'),
-};
+const SCRIPTS: Record<string, string> = Object.fromEntries(['app', 'engine', 'timeline', 'source', 'film', 'edit', 'keys'].map(n => [`/${n}.js`, path.join(PUBLIC, `${n}.ts`)]));
 const scripts = new Map<string, { at: number; code: string }>();
 async function sendScript(res: Res, file: string): Promise<void> {
   const at = (await fsp.stat(file)).mtimeMs;

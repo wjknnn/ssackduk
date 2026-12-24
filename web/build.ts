@@ -12,7 +12,7 @@ const compile = (from: string) => fs.writeFileSync(path.join(dist, path.basename
 
 fs.rmSync(dist, { recursive: true, force: true });
 fs.cpSync(at('public'), dist, { recursive: true, filter: f => !f.endsWith('.ts') });
-for (const f of ['public/app.ts', 'public/timeline.ts', 'public/keys.ts', 'web/engine.ts', 'web/ffmpeg.ts', 'encode.ts', 'media.ts']) compile(at(f));
+for (const f of ['public/app.ts', 'public/timeline.ts', 'public/keys.ts', 'public/edit.ts', 'public/film.ts', 'public/source.ts', 'web/engine.ts', 'web/ffmpeg.ts', 'encode.ts', 'media.ts']) compile(at(f));
 copy(mod('mediabunny/dist/bundles/mediabunny.min.mjs'), 'vendor/mediabunny.js');
 copy(mod('mediabunny/LICENSE'), 'vendor/mediabunny-LICENSE.txt');
 fs.mkdirSync(path.join(dist, 'vendor/ffmpeg'), { recursive: true });

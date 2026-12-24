@@ -78,18 +78,24 @@ export interface ExportRequest {
   options: ExportOptions;
 }
 
-/** 타임라인의 한 조각. cut이면 지운 부분이다. */
-export interface Segment { s: number; e: number; cut: boolean }
-/** 편집 화면의 상태 */
+/** 남아 있는 컷 하나. 원본의 s초부터 e초까지다. */
+export interface Clip { s: number; e: number }
+/** 편집 화면의 상태. 따로 적지 않은 시각은 모두 편집본(남은 컷을 이어 붙인 영상) 기준이다. */
 export interface State {
   m: Media | null;
-  /** 영상 전체를 빈틈없이 나눈 조각들 */
-  segs: Segment[];
+  /** 남은 컷들. 배열 순서대로 이어진다. */
+  clips: Clip[];
   range: { a: number; b: number } | null;
   /** 재생 위치(초) */
   t: number;
+  /** 직접 누른 컷. 없으면 재생 위치에 있는 컷이 대상이다. */
+  sel: number | null;
+  /** 누른 컷의 원본 타임라인을 펼칠지 */
+  open: boolean;
+  /** 편집본 대신 보여주고 있는 원본 시각 */
+  peek: number | null;
   /** Delete를 눌렀을 때 지울 대상 */
-  target: 'seg' | 'range';
+  target: 'clip' | 'range';
   undo: string[];
   redo: string[];
   /** 구간 재생을 멈출 위치 */

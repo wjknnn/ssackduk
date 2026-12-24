@@ -27,7 +27,8 @@
   <symbol id="i-next" viewBox="0 0 24 24"><path d="M8.5 6 15 12l-6.5 6"/></symbol>
   <symbol id="i-split" viewBox="0 0 24 24"><path d="M12 3v18M8.5 7H4v10h4.5M15.5 7H20v10h-4.5"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.400L17 7"/></symbol>
-  <symbol id="i-back" viewBox="0 0 24 24"><path d="M5 12.5a7 7 0 1 1 2.200 5.100M5 7v5.5h5.5"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M9 4.5H4.500V9M15 4.500h4.500V9M9 19.500H4.500V15M15 19.500h4.500V15"/></symbol>
+  <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M4.500 9H9V4.500M19.500 9H15V4.500M4.500 15H9v4.500M19.500 15H15v4.500"/></symbol>
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5 4.5 9l4 4M5 9h9a5 5 0 0 1 0 10h-3"/></symbol>
   <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15.5 5 4 4-4 4M19 9h-9a5 5 0 0 0 0 10h3"/></symbol>
   <symbol id="i-shot" viewBox="0 0 24 24"><path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.2"/></symbol>
@@ -58,7 +59,12 @@
   <section id="stage">
     <video id="video" playsinline preload="auto"></video>
     <canvas id="still" hidden></canvas>
-    <div id="cutNote" hidden>지운 부분</div>
+    <div id="fullBar">
+      <button class="btn icon" data-act="play" aria-label="재생, 멈춤"><svg><use href="#i-play" id="fullIcon"/></svg></button>
+      <input type="range" id="fullSeek" min="0" max="1" step="any" aria-label="재생 위치">
+      <span id="fullTime"></span>
+      <button class="btn icon" data-act="full" aria-label="전체 화면 끝내기"><svg><use href="#i-shrink"/></svg></button>
+    </div>
     <div id="prep" hidden><span></span><div class="bar"><i></i></div></div>
   </section>
 
@@ -88,7 +94,7 @@
           <label data-for="audio"><span>소리 넣기</span><input type="checkbox" class="switch" name="audio"></label>
           <label data-for="audioRate"><span>음질</span><select name="audioRate"><option value="320">320 kbps</option><option value="256">256 kbps</option><option value="192">192 kbps</option><option value="128">128 kbps</option><option value="96">96 kbps</option><option value="64">64 kbps</option></select></label>
           <label data-for="loop"><span>반복 재생</span><input type="checkbox" class="switch" name="loop"></label>
-          <label data-for="separate"><span>조각마다 따로 저장</span><input type="checkbox" class="switch" name="separate"></label>
+          <label data-for="separate"><span>컷마다 따로 저장</span><input type="checkbox" class="switch" name="separate"></label>
           <p class="note" data-for="slowNote">이 조합은 브라우저 안에서 천천히 변환돼요. 급하면 H.264나 원본 그대로를 골라보세요.</p>
           <p class="note" data-for="hdrNote">HDR 영상이에요. 어디서나 비슷하게 보이도록 일반 색(SDR)으로 바꿔 저장해요.</p>
         </div>
@@ -103,10 +109,24 @@
     </form>
   </aside>
 
+  <!-- 컷을 누르면 그 컷 위에 뜬다. 막(veil)은 누른 컷만 뚫려 있고, blocker는 타임라인 밖을 눌렀을 때 닫아 준다. -->
+  <div id="blocker" data-act="closeSource" hidden></div>
+  <div id="veil" hidden></div>
+  <section id="source" role="dialog" aria-label="지운 부분 살리기" hidden>
+    <div class="source-head">
+      <strong>지운 부분 살리기</strong><span>흐린 곳을 누르면 통째로, 끌면 원하는 만큼 골라요.</span>
+      <button class="btn primary" data-act="restore" id="restoreBtn" data-tip="고른 부분 살리기|Enter" disabled>살리기</button>
+      <button class="btn icon" data-act="closeSource" aria-label="닫기" data-tip="닫기|Esc"><svg><use href="#i-x"/></svg></button>
+    </div>
+    <div class="source-view"><canvas id="srcView"></canvas><div id="peekNote" hidden></div></div>
+    <div class="source-film"><canvas id="srcCv" aria-label="원본 타임라인"></canvas></div>
+    <i id="srcArrow"></i>
+  </section>
+
   <section id="tools">
     <div class="left">
       <button class="btn" data-act="split" data-tip="재생 위치에서 나누기|S"><svg><use href="#i-split"/></svg>자르기</button>
-      <button class="btn" data-act="remove" id="removeBtn" data-tip="지우거나 되살리기|Delete"><svg><use href="#i-trash"/></svg><span>조각 지우기</span></button>
+      <button class="btn" data-act="remove" id="removeBtn" data-tip="지우고 뒤 컷을 당기기|Delete"><svg><use href="#i-trash"/></svg><span>컷 지우기</span></button>
       <button class="btn icon" data-act="undo" aria-label="되돌리기" data-tip="되돌리기|Ctrl Z"><svg><use href="#i-undo"/></svg></button>
       <button class="btn icon" data-act="redo" aria-label="다시 하기" data-tip="다시 하기|Ctrl Shift Z"><svg><use href="#i-redo"/></svg></button>
       <button class="btn" data-act="capture" id="captureBtn" aria-label="장면 복사" data-tip="지금 장면을 클립보드에 복사|Ctrl C"><svg><use href="#i-shot"/></svg><span>장면 복사</span></button>
@@ -125,6 +145,7 @@
       <button class="btn icon" data-act="zoomOut" aria-label="타임라인 축소" data-tip="축소|−"><svg><use href="#i-minus"/></svg></button>
       <button class="btn" data-act="fit" data-tip="전체 보기|0">맞춤</button>
       <button class="btn icon" data-act="zoomIn" aria-label="타임라인 확대" data-tip="확대|+"><svg><use href="#i-plus"/></svg></button>
+      <button class="btn icon" data-act="full" aria-label="전체 화면" data-tip="전체 화면으로 보기|F"><svg><use href="#i-full"/></svg></button>
     </div>
   </section>
 
@@ -161,10 +182,12 @@
     <dt><kbd>Shift</kbd><kbd>←</kbd><kbd>→</kbd></dt><dd>1초씩 이동</dd>
     <dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>이전, 다음 자른 곳으로</dd>
     <dt><kbd>S</kbd></dt><dd>재생 위치에서 자르기</dd>
-    <dt><kbd>Delete</kbd></dt><dd>조각이나 구간 지우기, 되살리기</dd>
+    <dt><kbd>Delete</kbd></dt><dd>컷이나 구간 지우기</dd>
+    <dt><kbd>Enter</kbd></dt><dd>원본에서 고른 부분 살리기</dd>
     <dt><kbd>I</kbd><kbd>O</kbd></dt><dd>구간 시작, 끝 정하기</dd>
     <dt><kbd>Shift</kbd><kbd>Space</kbd></dt><dd>구간 재생</dd>
-    <dt><kbd>Esc</kbd></dt><dd>구간 해제</dd>
+    <dt><kbd>Esc</kbd></dt><dd>살리기 창 닫기, 구간 해제</dd>
+    <dt><kbd>F</kbd></dt><dd>전체 화면으로 보기</dd>
     <dt><kbd>Ctrl</kbd><kbd>C</kbd></dt><dd>지금 장면을 클립보드에 복사</dd>
     <dt><kbd>Ctrl</kbd><kbd>Z</kbd></dt><dd>되돌리기</dd>
     <dt><kbd>Ctrl</kbd>휠</dt><dd>타임라인 확대, 축소</dd>

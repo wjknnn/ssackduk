@@ -133,10 +133,12 @@ export function planExport(m: Source, segs: Span[], opt: ExportOptions, out: str
   return [last(0)];
 }
 
-// 조각들을 이어 붙이는 필터. 조각이 적으면 조각마다 바로 찾아가서 읽고, 많으면 한 번만 읽으며 나눈다.
+// 컷들을 이어 붙이는 필터. 컷이 적으면 컷마다 바로 찾아가서 읽고, 많으면 한 번에 읽으며 나눈다.
+// 순서를 바꾼 컷은 앞에서부터 한 번에 읽을 수 없으니, 원본 순서가 뒤로 돌아가는 곳마다 파일을 새로 연다.
 function graph(m: Source, cuts: Span[], { video, audio, palette }: { video?: string[]; audio?: boolean; palette?: string }): { args: string[]; files: Record<string, string> } {
   const n = cuts.length, args: string[] = [], lines: string[] = [];
   const A = 'aresample=async=1:first_pts=0';
+  let inputs = n;
   if (n <= MANY) {
     cuts.forEach(([s, e], i) => {
       // TS, VOB는 탐색이 정확하지 않아서 넉넉히 앞에서 읽고 필터로 자른다.
@@ -147,15 +149,20 @@ function graph(m: Source, cuts: Span[], { video, audio, palette }: { video?: str
       if (audio) lines.push(`[${i}:${m.aindex}]${A}${pre ? `,atrim=${r},asetpts=${p}` : ''}[a${i}]`);
     });
   } else {
-    const base = cuts[0][0];
-    args.push('-ss', sec(base), '-t', sec(cuts[n - 1][1] - base), '-i', m.src);
-    const list = (p: string) => cuts.map((_, i) => `[${p}${i}]`).join('');
-    if (video) lines.push(`[0:${m.vindex}]split=${n}${list('sv')}`);
-    if (audio) lines.push(`[0:${m.aindex}]${A},asplit=${n}${list('sa')}`);
-    cuts.forEach(([s, e], i) => {
-      const r = `start=${sec(s - base)}:end=${sec(e - base)}`;
-      if (video) lines.push(`[sv${i}]trim=${r},setpts=PTS-${sec(s - base)}/TB[v${i}]`);
-      if (audio) lines.push(`[sa${i}]atrim=${r},asetpts=PTS-${sec(s - base)}/TB[a${i}]`);
+    const runs: number[][] = [];
+    cuts.forEach(([s], i) => { if (i && s >= cuts[i - 1][0]) runs.at(-1)!.push(i); else runs.push([i]); });
+    inputs = runs.length;
+    runs.forEach((run, k) => {
+      const base = cuts[run[0]][0];
+      args.push('-ss', sec(base), '-t', sec(cuts[run.at(-1)!][1] - base), '-i', m.src);
+      const list = (p: string) => run.map(i => `[${p}${i}]`).join('');
+      if (video) lines.push(`[${k}:${m.vindex}]split=${run.length}${list('sv')}`);
+      if (audio) lines.push(`[${k}:${m.aindex}]${A},asplit=${run.length}${list('sa')}`);
+      for (const i of run) {
+        const [s, e] = cuts[i], r = `start=${sec(s - base)}:end=${sec(e - base)}`;
+        if (video) lines.push(`[sv${i}]trim=${r},setpts=PTS-${sec(s - base)}/TB[v${i}]`);
+        if (audio) lines.push(`[sa${i}]atrim=${r},asetpts=PTS-${sec(s - base)}/TB[a${i}]`);
+      }
     });
   }
   lines.push(`${cuts.map((_, i) => (video ? `[v${i}]` : '') + (audio ? `[a${i}]` : '')).join('')}concat=n=${n}:v=${video ? 1 : 0}:a=${audio ? 1 : 0}${video ? '[vc]' : ''}${audio ? '[ac]' : ''}`);
@@ -163,8 +170,7 @@ function graph(m: Source, cuts: Span[], { video, audio, palette }: { video?: str
     const c = video.length ? video.join(',') : 'null';
     if (palette) {
       args.push('-i', 'palette.png');
-      const p = n <= MANY ? n : 1;
-      lines.push(`[vc]${c}[vp]`, `[vp][${p}:v]paletteuse=dither=${palette}:diff_mode=rectangle[v]`);
+      lines.push(`[vc]${c}[vp]`, `[vp][${inputs}:v]paletteuse=dither=${palette}:diff_mode=rectangle[v]`);
     } else lines.push(`[vc]${c}[v]`);
   }
   if (audio) lines.push('[ac]aformat=channel_layouts=stereo|mono[a]');

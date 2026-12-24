@@ -1,7 +1,10 @@
-import { sizeOf, Timeline } from './timeline.ts';
+import * as E from './edit.ts';
+import { Film, sizeOf } from './film.ts';
+import { SourceView } from './source.ts';
+import { Timeline } from './timeline.ts';
 import { MAC, macKeys } from './keys.ts';
 import { engine } from './engine.ts'; // 로컬은 서버, 웹 배포판은 브라우저 안에서 처리한다
-import type { Caps, Codec, ExportOptions, Format, Job, JobStatus, Media, RateMode, Segment, Span, Speed, State } from '../types.ts';
+import type { Caps, Clip, Codec, ExportOptions, Format, Job, JobStatus, Media, RateMode, Span, Speed, State } from '../types.ts';
 
 // 화면에 늘 있는 요소만 찾는다.
 const $ = <T extends Element = HTMLElement>(s: string, from: ParentNode = document): T => from.querySelector<T>(s)!;
@@ -12,14 +15,15 @@ const store = {
   get<T>(k: string, d: T): T { try { return JSON.parse(localStorage.getItem(k) || 'null') ?? d; } catch { return d; } },
   set: (k: string, v: unknown) => localStorage.setItem(k, JSON.stringify(v)),
 };
-interface SavedEdit { id: string; segs: Segment[]; range: State['range']; t: number }
+interface SavedEdit { id: string; clips: Clip[]; range: State['range']; t: number }
 
 const caps: Caps = {
   hevc: !!video.canPlayType('video/mp4; codecs="hvc1.1.6.L120.B0"'),
   av1: !!video.canPlayType('video/mp4; codecs="av01.0.08M.08"'),
 };
 
-const S: State = { m: null, segs: [], range: null, t: 0, target: 'seg', undo: [], redo: [], stopAt: null, dest: null };
+const EMPTY = { range: null, t: 0, sel: null, open: false, peek: null, target: 'clip', stopAt: null, dest: null } satisfies Partial<State>;
+const S: State = { m: null, clips: [], undo: [], redo: [], ...EMPTY };
 /** 열려 있는 영상. 영상이 있을 때만 쓸 수 있는 기능에서 부른다. */
 const media = (): Media => S.m!;
 
@@ -77,7 +81,15 @@ function bytes(n: number): string {
   return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)}${u[i]}`;
 }
 const frame = () => 1 / media().fps;
-const snapFrame = (t: number) => clamp(Math.round(t * media().fps) / media().fps, 0, media().duration);
+// 원본 시각을 프레임에 맞춘다. 길이가 프레임 단위로 떨어지지 않아도 맨 끝은 정확히 끝이 된다.
+const snapFrame = (t: number) => { const { fps, duration } = media(); return t > duration - .5 / fps ? duration : Math.max(0, Math.round(t * fps) / fps); };
+const total = () => E.total(S.clips);
+// 편집본 시각을 그 자리에 있는 원본 프레임에 맞춘다.
+function snap(t: number): number {
+  if (t > total() - frame() * .5) return total();
+  const i = E.indexAt(S.clips, t), c = S.clips[i];
+  return E.startOf(S.clips, i) + clamp(snapFrame(E.sourceAt(S.clips, t)), c.s, c.e) - c.s;
+}
 
 /* ---------- 열기 ---------- */
 
@@ -104,8 +116,8 @@ const CODEC: Record<string, string> = { h264: 'H.264', hevc: 'H.265', av1: 'AV1'
 function load(m: Media): void {
   video.pause();
   const saved = store.get<SavedEdit | null>('cut:edit', null);
-  const back = saved?.id === m.id ? saved : null;
-  Object.assign(S, { m, segs: back?.segs || [{ s: 0, e: m.duration, cut: false }], range: back?.range || null, t: 0, target: 'seg', undo: [], redo: [], stopAt: null, dest: null } satisfies State);
+  const back = saved?.id === m.id && saved.clips?.length ? saved : null;
+  Object.assign(S, { ...EMPTY, m, clips: back?.clips || [{ s: 0, e: m.duration }], range: back?.range || null, undo: [], redo: [] } satisfies State);
   document.body.classList.remove('empty');
   document.title = `${m.name} - ssackduk`;
   $('#name').textContent = m.name;
@@ -114,7 +126,9 @@ function load(m: Media): void {
   if (!engine.web) history.replaceState(null, '', `#${m.id}`);
   video.removeAttribute('src');
   playing = null;
-  tl.open(m);
+  film.open(m);
+  source.choose(null);
+  tl.open();
   setupExport();
   applyPlay();
   seek(back?.t || 0);
@@ -150,14 +164,15 @@ video.addEventListener('error', () => {
 let stillBusy = false, stillNext = false;
 async function showStill(): Promise<void> {
   if (stillBusy) { stillNext = true; return; }
-  const m = media(), key = `${m.id}/${S.t}`;
+  const m = media(), t = shown(), key = `${m.id}/${t}`;
   if (still.dataset.key === key) return;
   stillBusy = true;
   still.dataset.key = key;
-  const img = await engine.thumb(m, Math.max(0, Math.min(S.t, m.duration - .05)), 540, true).catch(() => null);
+  const img = await engine.thumb(m, Math.max(0, Math.min(t, m.duration - .05)), 540, true).catch(() => null);
   if (img && S.m === m) {
     [still.width, still.height] = sizeOf(img);
     still.getContext('2d')!.drawImage(img, 0, 0);
+    if (S.open) paint();
   }
   stillBusy = false;
   if (stillNext) { stillNext = false; if (!media().play.ready) showStill(); }
@@ -165,19 +180,31 @@ async function showStill(): Promise<void> {
 
 /* ---------- 재생 ---------- */
 
-const segAt = (t: number): Segment => S.segs.find(s => t < s.e - 1e-6) || S.segs.at(-1)!;
-// 모두 지울 수는 없어서 남은 조각이 항상 하나는 있다.
-const kept = (): Segment[] => S.segs.filter(s => !s.cut);
-const keptEnd = (): number => kept().at(-1)!.e;
+/** 지우기 같은 동작이 적용될 컷 */
+const current = (): number => S.sel ?? E.indexAt(S.clips, S.t);
+/** 지금 화면에 보여야 하는 원본 시각. 편집본 맨 끝에서는 마지막 프레임을 보여준다. */
+function shown(): number {
+  if (S.peek !== null) return S.peek;
+  const c = S.clips.at(-1)!;
+  return S.t >= total() - 1e-6 ? Math.max(c.s, c.e - frame()) : E.sourceAt(S.clips, S.t);
+}
 
 let wanted: number | null = null;
-function seek(t: number): void {
-  S.t = clamp(t, 0, media().duration);
-  wanted = S.t;
+let at = 0; // 재생 중인 컷
+function show(): void {
+  wanted = shown();
   flushSeek();
   if (!media().play.ready) showStill();
   paint();
 }
+function seek(t: number): void {
+  S.t = clamp(t, 0, total());
+  S.peek = null;
+  at = E.indexAt(S.clips, S.t);
+  show();
+}
+/** 편집본은 그대로 두고 원본의 한 장면을 보여준다. */
+function peek(src: number): void { S.peek = clamp(src, 0, media().duration); show(); }
 // 탐색이 밀리지 않게 마지막 위치만 따라간다.
 function flushSeek(): void {
   if (wanted === null || !media().play.ready || video.seeking) return;
@@ -185,48 +212,57 @@ function flushSeek(): void {
   wanted = null;
   video.currentTime = t;
 }
-video.addEventListener('seeked', flushSeek);
-video.addEventListener('loadedmetadata', () => { if (S.m) { wanted ??= S.t; flushSeek(); } });
+video.addEventListener('seeked', () => { flushSeek(); if (S.open) paint(); });
+video.addEventListener('loadedmetadata', () => { if (S.m) { wanted ??= shown(); flushSeek(); } });
 
 function play(from?: number, to: number | null = null): void {
   if (!media().play.ready) return toast(media().play.error || '재생 준비가 끝나면 재생할 수 있어요.');
+  closeSource();
   let t = from ?? S.t;
-  const end = to ?? keptEnd();
-  if (from === undefined && t >= end - frame() * 1.5) t = kept()[0].s;
-  const seg = segAt(t);
-  if (seg.cut) t = S.segs.find(s => !s.cut && s.s >= seg.e - 1e-6)?.s ?? kept()[0].s;
+  if (from === undefined && t >= total() - frame() * 1.5) t = 0;
   S.stopAt = to;
-  if (t !== S.t || from !== undefined) seek(t);
+  if (t !== S.t || from !== undefined || S.peek !== null) seek(t);
   video.play().catch(() => {});
 }
 function pause(): void {
   if (video.paused) return;
   video.pause();
   S.stopAt = null;
-  seek(Math.min(Math.floor(video.currentTime * media().fps + .01) / media().fps, media().duration));
+  seek(snap(playedTo() - frame() * .49));
 }
-video.addEventListener('play', () => { $('#playIcon').setAttribute('href', '#i-pause'); requestAnimationFrame(tick); });
-video.addEventListener('pause', () => $('#playIcon').setAttribute('href', '#i-play'));
+/** 재생기 위치를 편집본 시각으로 바꾼다. */
+function playedTo(): number {
+  const c = S.clips[at];
+  return wanted !== null || video.seeking ? S.t : E.startOf(S.clips, at) + clamp(video.currentTime - c.s, 0, E.lengthOf(c));
+}
+video.addEventListener('play', () => { $('#playIcon').setAttribute('href', '#i-pause'); $('#fullIcon').setAttribute('href', '#i-pause'); awake(); requestAnimationFrame(tick); });
+video.addEventListener('pause', () => { $('#playIcon').setAttribute('href', '#i-play'); $('#fullIcon').setAttribute('href', '#i-play'); awake(); });
 
 function tick(): void {
   if (video.paused || !S.m) return;
   if (!video.seeking && wanted === null) {
-    S.t = clamp(video.currentTime, 0, S.m.duration);
-    const lead = frame() * .5;
-    const seg = segAt(S.t + lead);
-    const stop = S.stopAt ?? keptEnd();
-    if (S.t + lead >= stop) { video.pause(); S.stopAt = null; seek(stop >= S.m.duration - 1e-3 ? stop : snapFrame(stop)); return; }
-    if (seg.cut) {
-      const next = S.segs.find(s => !s.cut && s.s >= seg.e - 1e-6);
-      if (next && (S.stopAt === null || next.s < S.stopAt)) seek(next.s);
-      else { video.pause(); S.stopAt = null; seek(seg.s); return; }
-    }
+    // 컷의 마지막 프레임이 뜨자마자 넘어간다. 옮기는 동안 그 프레임이 화면에 남아 있어서, 뒤의 지운 장면이 스치지 않는다.
+    const c = S.clips[at], lead = frame() * .9, end = S.stopAt ?? total();
+    S.t = playedTo();
+    if (S.t + lead >= end) return finish(end);
+    if (video.currentTime + lead >= c.e) nextClip();
     tl.follow(S.t);
     paint();
   }
   requestAnimationFrame(tick);
 }
-video.addEventListener('ended', () => { S.stopAt = null; seek(media().duration); });
+function finish(end: number): void { video.pause(); S.stopAt = null; seek(end >= total() - 1e-3 ? end : snap(end)); }
+// 다음 컷으로 넘어간다. 원본에서도 이어지는 컷이면 끊지 않고 계속 튼다.
+function nextClip(): void {
+  const c = S.clips[at++], next = S.clips[at];
+  S.t = E.startOf(S.clips, at);
+  if (Math.abs(next.s - c.e) > 1e-4) { wanted = next.s; flushSeek(); }
+}
+// 원본의 맨 끝이 편집본에서는 중간일 수 있다.
+video.addEventListener('ended', () => {
+  if (!S.m) return;
+  if (at < S.clips.length - 1 && (S.stopAt ?? Infinity) > E.startOf(S.clips, at + 1) + frame() * .5) { nextClip(); video.play().catch(() => {}); } else finish(S.stopAt ?? total());
+});
 
 /* ---------- 장면 복사 ---------- */
 
@@ -242,7 +278,7 @@ async function grabFrame(): Promise<Blob> {
     c.getContext('2d')!.drawImage(video, 0, 0);
     return new Promise((ok, no) => c.toBlob(b => (b ? ok(b) : no(new Error('장면을 읽지 못했어요.'))), 'image/png'));
   }
-  const t = video.paused ? S.t : Math.floor(video.currentTime * m.fps + .01) / m.fps;
+  const t = video.paused ? shown() : Math.floor(video.currentTime * m.fps + .01) / m.fps;
   return engine.frame(m, Math.min(t, last));
 }
 let capturing = false;
@@ -269,117 +305,149 @@ async function capture(): Promise<void> {
 
 /* ---------- 편집 ---------- */
 
-const snap = () => JSON.stringify({ segs: S.segs, range: S.range });
-// 바꾸는 함수가 false를 돌려주면 없던 일로 한다.
-function commit(fn: () => boolean | void): void {
-  const before = snap();
-  if (fn() === false) return;
-  S.segs = tidy(S.segs);
-  if (snap() === before) return;
-  S.undo.push(before);
-  if (S.undo.length > 200) S.undo.shift();
-  S.redo = [];
-  changed();
-}
-// 지운 조각이 나란히 있으면 하나로 합치고, 길이 0인 조각은 없앤다.
-function tidy(segs: Segment[]): Segment[] {
-  const out: Segment[] = [];
-  for (const s of segs) {
-    if (s.e - s.s < 1e-4) continue;
-    const p = out.at(-1);
-    if (p?.cut && s.cut) p.e = s.e; else out.push({ ...s });
+const keyOf = () => JSON.stringify({ clips: S.clips, range: S.range });
+const grab = () => ({ clips: S.clips, range: S.range && { ...S.range }, key: keyOf() });
+type Before = ReturnType<typeof grab>;
+// 컷이 바뀌면 재생 위치와 구간이 같은 장면을 가리키도록 옮긴다.
+function carry(before: Before, t: number): void {
+  const { range } = before;
+  if (range && S.range) {
+    const a = E.remap(before.clips, S.clips, range.a, 1), b = E.remap(before.clips, S.clips, range.b, -1);
+    if (b - a > frame() * .5) S.range = { a, b }; else { S.range = null; S.target = 'clip'; }
   }
-  return out;
+  S.t = E.remap(before.clips, S.clips, t, 1);
+}
+function record(before: Before): void {
+  if (keyOf() !== before.key) {
+    S.undo.push(before.key);
+    if (S.undo.length > 200) S.undo.shift();
+    S.redo = [];
+  }
+  changed();
+  seek(S.t);
+}
+function commit(clips: Clip[]): void {
+  pause();
+  const before = grab();
+  S.clips = clips;
+  carry(before, S.t);
+  record(before);
 }
 function travel(from: string[], to: string[]): void {
+  pause();
   const last = from.pop();
   if (last === undefined) return;
-  to.push(snap());
-  Object.assign(S, JSON.parse(last) as Pick<State, 'segs' | 'range'>);
+  const before = grab(), open = S.open && S.sel !== null ? S.clips[S.sel] : null;
+  to.push(before.key);
+  const back = JSON.parse(last) as Pick<State, 'clips' | 'range'>;
+  S.clips = back.clips;
+  S.t = E.remap(before.clips, S.clips, S.t, 1);
+  S.range = back.range;
+  if (!S.range) S.target = 'clip';
+  // 보고 있던 컷이 남아 있으면 원본 타임라인을 닫지 않는다.
+  const i = open ? S.clips.findIndex(c => c.s < open.e && c.e > open.s) : -1;
+  if (i < 0) deselect(); else S.sel = i;
+  source.choose(null);
   changed();
+  seek(S.t);
 }
 
-function splitAt(t: number): boolean | void {
-  t = snapFrame(t);
-  const i = S.segs.findIndex(s => t > s.s + frame() * .5 && t < s.e - frame() * .5);
-  if (i < 0) return false;
-  const s = S.segs[i];
-  S.segs.splice(i, 1, { ...s, e: t }, { ...s, s: t });
+function deselect(): void { S.sel = null; S.open = false; source.choose(null); }
+/** 컷을 누르면 그 자리로 가고, 지운 부분이 있으면 원본 타임라인을 펼친다. */
+function pick(i: number, t: number): void {
+  const other = !S.open || S.sel !== i;
+  Object.assign(S, { sel: i, open: true, target: 'clip' });
+  if (other) { source.choose(null); source.home(); }
+  seek(t);
+  changed();
 }
-function markCut(a: number, b: number, cut: boolean): boolean | void {
-  splitAt(a); splitAt(b);
-  const mid = (s: Segment) => (s.s + s.e) / 2;
-  const next = S.segs.map(s => (mid(s) > a && mid(s) < b ? { ...s, cut } : s));
-  if (!next.some(s => !s.cut)) { toast('영상을 모두 지울 수는 없어요. 한 조각은 남겨두세요.'); return false; }
-  S.segs = next;
+// 재생 위치를 직접 옮겨 누른 컷에서 벗어나면 선택을 푼다.
+function go(t: number): void {
+  pause();
+  seek(snap(t));
+  tl.follow(S.t);
+  if (S.sel !== null && E.indexAt(S.clips, S.t) !== S.sel) { deselect(); changed(); }
 }
 
 function split(): void {
   pause();
-  const n = S.segs.length;
-  if (segAt(S.t).cut) return toast('지운 부분은 자를 수 없어요. 먼저 되살리세요.');
-  commit(() => splitAt(S.t));
-  S.target = 'seg';
-  if (S.segs.length === n) toast('여기는 이미 잘려 있어요. 재생 위치를 옮겨보세요.');
-  paint();
+  const i = E.indexAt(S.clips, S.t), c = S.clips[i], src = snapFrame(E.sourceAt(S.clips, S.t)), f = frame() * .5;
+  if (src < c.s + f || src > c.e - f) return toast('여기는 이미 잘려 있어요. 재생 위치를 옮겨보세요.');
+  deselect();
+  S.target = 'clip';
+  commit([...S.clips.slice(0, i), { s: c.s, e: src }, { s: src, e: c.e }, ...S.clips.slice(i + 1)]);
 }
 function remove(): void {
   pause();
-  if (S.target === 'range' && S.range) {
-    const { a, b } = S.range;
-    commit(() => { if (markCut(a, b, true) === false) { return false; } S.range = null; S.target = 'seg'; });
-    return;
-  }
-  const seg = segAt(S.t);
-  if (S.segs.length === 1) return toast('먼저 S로 자르거나, 타임라인 위쪽을 끌어 지울 구간을 고르세요.');
-  commit(() => markCut(seg.s, seg.e, !seg.cut));
+  const range = S.target === 'range' ? S.range : null;
+  const left = range ? E.without(S.clips, range.a, range.b) : S.clips.filter((_, i) => i !== current());
+  if (!left.length) return toast(range || S.clips.length > 1 ? '영상을 모두 지울 수는 없어요. 컷 하나는 남겨두세요.' : '먼저 S로 자르거나, 타임라인 위쪽을 끌어 지울 구간을 고르세요.');
+  deselect();
+  const before = grab(), t = range ? range.a : S.t;
+  S.clips = left;
+  if (range) { S.range = null; S.target = 'clip'; }
+  carry(before, t);
+  record(before);
 }
 function keepRange(): void {
   if (!S.range) return;
-  const { a, b } = S.range;
-  commit(() => {
-    if (!S.segs.some(s => !s.cut && s.e > a + 1e-4 && s.s < b - 1e-4)) { toast('이 구간은 이미 모두 지운 부분이에요.'); return false; }
-    if (a > 0) markCut(0, a, true);
-    if (b < media().duration) markCut(b, media().duration, true);
-    S.range = null; S.target = 'seg';
-  });
+  pause();
+  const before = grab(), { a, b } = S.range;
+  deselect();
+  S.clips = E.slice(S.clips, a, b);
+  S.range = null;
+  S.target = 'clip';
+  carry(before, clamp(S.t, a, b));
+  record(before);
+}
+function moveClip(from: number, to: number): void {
+  if (from === to) return paint();
+  // 뒤에 있던 컷들은 옮긴 컷의 길이만큼 자동으로 밀린다.
+  if (S.sel !== from) { S.open = false; source.choose(null); }
+  S.sel = to;
+  S.target = 'clip';
+  commit(E.move(S.clips, from, to));
+}
+/** 원본 타임라인에서 고른 부분을 되살린다. */
+function restore(): void {
+  if (S.sel === null || !source.sel) return;
+  const r = E.restore(S.clips, S.sel, source.sel.a, source.sel.b, media().duration);
+  if (!r.fresh.length) return toast('고른 부분에는 지운 곳이 없어요. 흐린 부분을 골라보세요.');
+  // 살린 결과가 보이도록 막을 걷는다.
+  deselect();
+  commit(r.clips);
+  tl.flash(r.fresh);
+  seek(E.editAt(S.clips, r.fresh[0][0]) ?? S.t);
+  tl.follow(S.t);
 }
 function setRange(a: number, b: number): void {
-  a = snapFrame(a); b = snapFrame(b);
-  if (b - a < frame() * .5) b = Math.min(media().duration, a + frame());
+  closeSource();
+  a = snap(a); b = snap(b);
+  if (b - a < frame() * .5) b = Math.min(total(), a + frame());
   if (b - a < frame() * .5) a = Math.max(0, b - frame());
   S.range = { a, b };
   S.target = 'range';
   changed();
 }
-function clearRange(): void { S.range = null; S.target = 'seg'; changed(); }
-function markIn(): void { const b = S.range?.b ?? 0; setRange(Math.min(S.t, media().duration - frame()), b > S.t ? b : media().duration); }
+function clearRange(): void { S.range = null; S.target = 'clip'; changed(); }
+function markIn(): void { const b = S.range?.b ?? 0; setRange(Math.min(S.t, total() - frame()), b > S.t ? b : total()); }
 function markOut(): void {
   const a = S.range?.a ?? 0;
   if (S.t < frame()) return toast('구간 끝은 시작보다 뒤여야 해요. 재생 위치를 옮겨보세요.');
   setRange(a < S.t ? a : 0, S.t);
 }
 
-const picked = (scope: string): Span[] => {
-  const [a, b] = scope === 'range' && S.range ? [S.range.a, S.range.b] : [0, media().duration];
-  const out: Span[] = [];
-  for (const s of kept()) {
-    const x = Math.max(a, s.s), y = Math.min(b, s.e);
-    if (y - x <= 1e-4) continue;
-    // 자르기만 하고 지우지 않은 이웃 조각은 이어서 내보낸다.
-    out.push([x, y]);
-  }
-  return out;
-};
+const picked = (scope: string): Span[] => (scope === 'range' && S.range ? E.slice(S.clips, S.range.a, S.range.b) : S.clips).map(c => [c.s, c.e]);
+// 원본에서도 바로 이어지는 컷은 하나로 이어서 내보낸다.
 const joined = (list: Span[]) => list.reduce<Span[]>((o, [a, b]) => { const p = o.at(-1); if (p && Math.abs(p[1] - a) < 1e-4) p[1] = b; else o.push([a, b]); return o; }, []);
 const len = (list: Span[]) => list.reduce((n, [a, b]) => n + b - a, 0);
 
-const saveEdit = () => store.set('cut:edit', { id: media().id, segs: S.segs, range: S.range, t: S.t } satisfies SavedEdit);
+const saveEdit = () => store.set('cut:edit', { id: media().id, clips: S.clips, range: S.range, t: S.t } satisfies SavedEdit);
 function changed(): void {
   saveEdit();
-  const n = kept().length;
-  const cutAny = S.segs.some(s => s.cut);
-  $('#summary').textContent = S.segs.length === 1 ? '' : `조각 ${n}개${cutAny ? `, 편집본 길이 ${fmt(len(picked('all')))}` : ''}`;
+  const gone = media().duration - total();
+  $('#summary').textContent = [S.clips.length > 1 && `컷 ${S.clips.length}개`, gone > 1e-3 && `지운 부분 ${fmt(gone)}`].filter(Boolean).join(', ');
+  if (gone <= 1e-3) S.open = false; // 되살릴 부분이 없으면 원본을 펼칠 필요가 없다
   $<HTMLButtonElement>('[data-act=undo]').disabled = !S.undo.length;
   $<HTMLButtonElement>('[data-act=redo]').disabled = !S.redo.length;
   $('#rangeEdit').hidden = !S.range;
@@ -398,35 +466,92 @@ function paint(): void {
   requestAnimationFrame(() => {
     painted = false;
     if (!S.m) return;
-    const seg = segAt(S.t);
-    const now = $<HTMLInputElement>('#now');
+    const now = $<HTMLInputElement>('#now'), end = total();
     if (document.activeElement !== now) now.value = fmt(S.t);
-    $('#total').textContent = fmt(S.m.duration);
-    $('#stage').classList.toggle('cut', seg.cut);
-    $('#cutNote').hidden = !seg.cut;
-    const range = S.target === 'range' && S.range;
-    const label = range ? '구간 지우기' : seg.cut ? '되살리기' : '조각 지우기';
-    const text = $('#removeBtn span');
-    if (text.textContent !== label) {
-      text.textContent = label;
-      $('#removeBtn use').setAttribute('href', !range && seg.cut ? '#i-back' : '#i-trash');
+    $('#total').textContent = fmt(end);
+    $('#peekNote').hidden = S.peek === null;
+    if (S.peek !== null) $('#peekNote').textContent = `원본 ${fmt(S.peek)}`;
+    const label = S.target === 'range' && S.range ? '구간 지우기' : '컷 지우기';
+    if ($('#removeBtn span').textContent !== label) $('#removeBtn span').textContent = label;
+    if (document.body.classList.contains('full')) {
+      const bar = $<HTMLInputElement>('#fullSeek');
+      bar.value = String(S.t / end);
+      bar.style.setProperty('--v', `${S.t / end * 100}%`);
+      $('#fullTime').textContent = `${fmt(S.t)} / ${fmt(end)}`;
     }
     tl.cv.setAttribute('aria-valuetext', fmt(S.t));
     tl.draw();
+    popover();
   });
 }
 
+// 누른 컷 바로 위에 원본을 띄우고, 그 컷만 남기고 나머지를 어둡게 덮는다.
+function popover(): void {
+  const spot = S.open && S.sel !== null ? tl.spot(S.sel) : null, box = $('#source');
+  for (const id of ['#source', '#veil', '#blocker']) $(id).hidden = !spot;
+  if (!spot) return film.leave(source);
+  const { left, right, top, bottom } = spot, w = right - left, r = Math.min(5, w / 2), mid = (left + right) / 2;
+  $('#veil').style.clipPath = `path(evenodd, "M0 0H${innerWidth}V${innerHeight}H0ZM${left + r} ${top}h${w - r * 2}a${r} ${r} 0 0 1 ${r} ${r}V${bottom - r}a${r} ${r} 0 0 1 ${-r} ${r}h${-(w - r * 2)}a${r} ${r} 0 0 1 ${-r} ${-r}V${top + r}a${r} ${r} 0 0 1 ${r} ${-r}Z")`;
+  const x = clamp(mid - box.offsetWidth / 2, 16, Math.max(16, innerWidth - box.offsetWidth - 16));
+  box.style.left = `${x}px`;
+  box.style.bottom = `${innerHeight - top + 14}px`;
+  $('#srcArrow').style.left = `${clamp(mid - x, 18, box.offsetWidth - 18)}px`;
+  // 뒤의 미리보기는 어두워지니 지금 장면을 popover 안에도 보여준다.
+  const m = media(), view = $<HTMLCanvasElement>('#srcView'), from = m.play.ready ? video : still;
+  const h = Math.min(m.height, Math.round(view.parentElement!.clientHeight * devicePixelRatio)), vw = Math.round(h * m.width / m.height);
+  if (view.height !== h || view.width !== vw) { view.height = h; view.width = vw; }
+  if (from === still ? still.width : video.readyState >= 2) view.getContext('2d')!.drawImage(from, 0, 0, vw, h);
+  source.draw();
+}
+addEventListener('resize', () => { if (S.m) paint(); });
+function closeSource(): void { if (!S.open) return; deselect(); changed(); seek(S.t); }
+
+const film = new Film(engine, paint);
+const source = new SourceView($<HTMLCanvasElement>('#srcCv'), S, {
+  fmt, snapFrame, frame, paint, peek,
+  chosen: () => {
+    const n = len(source.pieces);
+    $<HTMLButtonElement>('#restoreBtn').disabled = !n;
+    $('#restoreBtn').textContent = n ? `${fmt(n)} 살리기` : '살리기';
+  },
+}, film);
 const tl = new Timeline($<HTMLCanvasElement>('#cv'), S, {
-  fmt, snapFrame, frame, seek, paint, setRange, clearRange, pause, segAt,
-  // 끌기 시작 때의 상태를 기준으로 경계를 옮기고, 놓을 때 한 번만 기록한다.
-  grab: () => snap(),
-  release: before => {
-    S.segs = tidy(S.segs);
-    if (snap() !== before) { S.undo.push(before); S.redo = []; }
+  fmt, snap, snapFrame, frame, seek: t => { seek(t); if (S.sel !== null && E.indexAt(S.clips, S.t) !== S.sel) { deselect(); changed(); } },
+  paint, setRange, clearRange, pause, current, pick, outside: closeSource, move: moveClip, grab,
+  // 끌기 시작 때의 컷을 기준으로 끝을 옮기고, 놓을 때 한 번만 기록한다.
+  trim: (before, i, side, v) => {
+    S.clips = before.clips.map((c, j) => (j !== i ? c : side === 'head' ? { s: v, e: c.e } : { s: c.s, e: v }));
+    if (before.range) { S.range = { ...before.range }; carry(before, 0); }
+    if (S.sel !== i) { S.open = false; source.choose(null); }
+    S.sel = i;
+    S.target = 'clip';
+    const start = E.startOf(S.clips, i);
+    seek(side === 'head' ? start : start + E.lengthOf(S.clips[i]) - frame());
     changed();
   },
-  changed,
-}, engine);
+  release: before => record(before),
+}, film);
+
+/* ---------- 전체 화면 ---------- */
+
+// 브라우저가 전체 화면을 막으면 창 안에서라도 영상만 크게 보여준다.
+const fullUI = (on: boolean) => { document.body.classList.toggle('full', on); awake(); if (S.m) paint(); };
+function toggleFull(): void {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (document.body.classList.contains('full')) fullUI(false);
+  else (document.documentElement.requestFullscreen?.() ?? Promise.reject()).catch(() => fullUI(true));
+}
+document.addEventListener('fullscreenchange', () => fullUI(!!document.fullscreenElement));
+let idle: ReturnType<typeof setTimeout> | undefined;
+// 재생 중에 마우스를 가만히 두면 조작 막대와 커서를 숨긴다.
+function awake(): void {
+  document.body.classList.remove('idle');
+  clearTimeout(idle);
+  if (document.body.classList.contains('full')) idle = setTimeout(() => { if (!video.paused) document.body.classList.add('idle'); }, 2000);
+}
+addEventListener('pointermove', awake);
+$('#fullSeek').addEventListener('input', e => { pause(); seek(snap(Number((e.target as HTMLInputElement).value) * total())); });
+$('#fullSeek').addEventListener('change', e => (e.target as HTMLElement).blur());
 
 /* ---------- 내보내기 ---------- */
 
@@ -583,19 +708,18 @@ function renderJobs(): void {
   $('#exportBtn').textContent = run ? `내보내는 중 ${Math.floor(run.progress * 100)}%` : '내보내기';
 }
 
-function openPanel(): void { if (!S.m) return; $('#panel').hidden = false; updateExport(); }
+function openPanel(): void { if (!S.m) return; closeSource(); $('#panel').hidden = false; updateExport(); }
 function togglePanel(): void { if ($('#panel').hidden) openPanel(); else $('#panel').hidden = true; }
 
 /* ---------- 조작 ---------- */
 
 function jump(dir: 1 | -1): void {
-  const pts = [...new Set([0, media().duration, ...S.segs.flatMap(s => [s.s, s.e]), ...(S.range ? [S.range.a, S.range.b] : [])])].sort((a, b) => a - b);
+  const pts = [...new Set([0, total(), ...S.clips.map((_, i) => E.startOf(S.clips, i)), ...(S.range ? [S.range.a, S.range.b] : [])])].sort((a, b) => a - b);
   const e = frame() * .4;
   pause();
-  seek((dir > 0 ? pts.find(p => p > S.t + e) : pts.findLast(p => p < S.t - e)) ?? S.t);
-  tl.follow(S.t);
+  go((dir > 0 ? pts.find(p => p > S.t + e) : pts.findLast(p => p < S.t - e)) ?? S.t);
 }
-const step = (d: number) => { pause(); seek(snapFrame(S.t + d)); tl.follow(S.t); };
+const step = (d: number) => { pause(); go(S.t + d); };
 const setVol = (v: number, muted: boolean) => {
   video.volume = v; video.muted = muted;
   const bar = $<HTMLInputElement>('#volume');
@@ -610,8 +734,8 @@ $('#volume').addEventListener('input', e => setVol(Number((e.target as HTMLInput
 const ACT = {
   open: openPick, export: togglePanel, closePanel: togglePanel, keys: () => $<HTMLDialogElement>('#keys').showModal(),
   play: () => (video.paused ? play() : pause()), stepBack: () => step(-frame()), stepFwd: () => step(frame()),
-  split, remove, capture, undo: () => travel(S.undo, S.redo), redo: () => travel(S.redo, S.undo),
-  mute: () => setVol(video.volume || 1, !video.muted), zoomIn: () => tl.zoom(1.6), zoomOut: () => tl.zoom(1 / 1.6), fit: () => tl.fit(),
+  split, remove, capture, restore, full: toggleFull, closeSource, undo: () => travel(S.undo, S.redo), redo: () => travel(S.redo, S.undo),
+  mute: () => setVol(video.volume || 1, !video.muted), zoomIn: () => tl.zoomAt(1.6), zoomOut: () => tl.zoomAt(1 / 1.6), fit: () => tl.fit(),
   markIn, markOut, clearRange, keepRange, playRange: () => { if (S.range) play(S.range.a, S.range.b); },
   where: guard(async () => {
     const r = await engine.pickSave({ dir: S.dest, name: F.fname.value, format: opt.format });
@@ -624,11 +748,12 @@ document.addEventListener('click', e => {
   if (e.detail) b.blur(); // 마우스로 누른 뒤 Space가 버튼 대신 재생으로 가게
   ACT[b.dataset.act as keyof typeof ACT]();
 });
-$('#stage').addEventListener('click', () => ACT.play());
+$('#stage').addEventListener('click', e => { if (!(e.target as Element).closest('#fullBar')) ACT.play(); });
+$('#stage').addEventListener('dblclick', e => { if (!(e.target as Element).closest('#fullBar')) toggleFull(); });
 
 // 입력한 시간을 쓴다. 쓸 수 없는 값이면 false를 돌려준다.
 const TIME_FIELDS: [id: string, use: (t: number) => boolean | void][] = [
-  ['#now', t => { pause(); seek(snapFrame(t)); tl.follow(S.t); }],
+  ['#now', t => go(t)],
   ['#rIn', t => (S.range && t < S.range.b ? setRange(t, S.range.b) : false)],
   ['#rOut', t => (S.range && t > S.range.a ? setRange(S.range.a, t) : false)],
   ['#rLen', t => (S.range && t > 0 ? setRange(S.range.a, S.range.a + t) : false)],
@@ -656,8 +781,8 @@ for (const [id, use] of TIME_FIELDS) {
   });
 }
 
-const toStart = () => { pause(); seek(0); tl.follow(0); };
-const toEnd = () => { pause(); seek(media().duration); tl.follow(S.t); };
+const toStart = () => go(0);
+const toEnd = () => go(total());
 document.addEventListener('keydown', e => {
   if ($<HTMLDialogElement>('#keys').open || !$('#loading').hidden) return;
   const ctrl = e.ctrlKey || e.metaKey;
@@ -674,18 +799,24 @@ document.addEventListener('keydown', e => {
       ...(MAC && { ArrowLeft: toStart, ArrowRight: toEnd }),
     }
     : {
-      KeyS: split, Delete: remove, Backspace: remove, KeyI: markIn, KeyO: markOut, KeyM: ACT.mute, KeyK: ACT.play,
+      KeyS: split, Delete: remove, Backspace: remove, KeyI: markIn, KeyO: markOut, KeyM: ACT.mute, KeyK: ACT.play, KeyF: toggleFull,
+      Enter: () => S.open && restore(),
       ArrowUp: () => jump(-1), ArrowDown: () => jump(1),
       ArrowLeft: () => step(e.shiftKey ? -1 : -frame()), ArrowRight: () => step(e.shiftKey ? 1 : frame()),
       Home: toStart, End: toEnd,
       Equal: ACT.zoomIn, NumpadAdd: ACT.zoomIn, Minus: ACT.zoomOut, NumpadSubtract: ACT.zoomOut, Digit0: ACT.fit, Numpad0: ACT.fit,
       Space: () => (e.shiftKey && S.range ? ACT.playRange() : ACT.play()),
-      Escape: () => (S.range ? clearRange() : !$('#panel').hidden && togglePanel()),
+      Escape: () => {
+        if (document.body.classList.contains('full')) return toggleFull();
+        if (source.sel) { source.choose(null); return seek(S.t); }
+        if (S.open) return closeSource();
+        if (S.range) clearRange(); else if (!$('#panel').hidden) togglePanel();
+      },
       Slash: () => e.shiftKey && ACT.keys(),
     };
-  if (onControl && ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) return;
+  if (onControl && ['Enter', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) return;
   // 한글 입력 상태에서도 되도록 글자가 아니라 키 위치(code)로 확인한다.
-  if (map[e.code]) { e.preventDefault(); if (!(e.repeat && ['Space', 'KeyS', 'Delete', 'Backspace', 'KeyM', 'KeyK', 'KeyC'].includes(e.code))) map[e.code](); }
+  if (map[e.code]) { e.preventDefault(); if (!(e.repeat && ['Space', 'KeyS', 'Delete', 'Backspace', 'KeyM', 'KeyK', 'KeyC', 'KeyF', 'Enter'].includes(e.code))) map[e.code](); }
 });
 
 // 끌어다 놓기

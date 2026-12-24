@@ -15,7 +15,8 @@ The name comes from *ssakduk* (싹둑), the Korean word for the sound of a clean
 ## Features
 
 - **Opens almost anything.** MP4, MOV, MKV, AVI, WMV, TS, and WebM, plus ProRes and HDR footage.
-- **Easy cutting.** Split, remove, and bring removed parts back whenever you like.
+- **Easy cutting.** Split, remove, and drag clips into a new order; the clips after them make room. Drag either end of a clip to trim it or bring footage back.
+- **Recover what you removed.** Click a clip to see the whole original around it. Removed parts are dimmed, and you can restore just the piece you need.
 - **Export just the part you need,** with frame-accurate cuts.
 - **Plenty of formats.** MP4, MOV, WebM, and MKV for video, GIF and WebP for animations, and MP3, M4A, WAV, and FLAC for audio.
 - **Control when you want it.** Choose the codec, resolution, frame rate, quality, or bitrate, or set a target file size such as 25 MB.
@@ -30,7 +31,9 @@ The name comes from *ssakduk* (싹둑), the Korean word for the sound of a clean
 | `Space` | Play or pause |
 | `←` `→` | Move one frame (hold `Shift` to move one second) |
 | `S` | Split at the playhead |
-| `Delete` | Remove or restore the selected part |
+| `Delete` | Remove the selected clip or range |
+| `Enter` | Restore the part picked in the original |
+| `F` | Full-screen preview |
 | `I` `O` | Set the start and end of a range |
 | `Ctrl` + `C` | Copy the current frame |
 | `Ctrl` + `Z` | Undo |
@@ -96,7 +99,7 @@ The project is written in TypeScript and doesn't use a bundler. Node.js runs the
 
 | Path | Contents |
 |---|---|
-| `public/` | Editor interface and timeline |
+| `public/` | Editor interface and timeline. Clip calculations live in `edit.ts`. |
 | `server.ts` | Desktop server, reachable only from your own computer |
 | `mac.ts` | Mac-specific handling |
 | `web/` | Web engine and build script |
