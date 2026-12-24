@@ -18,5 +18,6 @@ copy(mod('mediabunny/dist/bundles/mediabunny.min.mjs'), 'vendor/mediabunny.js');
 copy(mod('mediabunny/LICENSE'), 'vendor/mediabunny-LICENSE.txt');
 fs.mkdirSync(path.join(dist, 'vendor/ffmpeg'), { recursive: true });
 for (const f of fs.readdirSync(mod('@ffmpeg/ffmpeg/dist/esm'))) if (f.endsWith('.js')) copy(mod(`@ffmpeg/ffmpeg/dist/esm/${f}`), `vendor/ffmpeg/${f}`);
+copy(mod('@ffmpeg/ffmpeg/LICENSE'), 'vendor/ffmpeg/LICENSE.txt');
 for (const c of ['core', 'core-mt']) for (const f of ['ffmpeg-core.js', 'ffmpeg-core.wasm']) copy(mod(`@ffmpeg/${c}/dist/esm/${f}`), `vendor/${c}/${f}`);
 console.log('dist 준비 완료');

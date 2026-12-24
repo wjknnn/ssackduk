@@ -1,0 +1,22 @@
+ssackduk에 들어 있는 오픈소스
+
+FFmpeg WebAssembly (@ffmpeg/core, @ffmpeg/core-mt 0.13.0)
+  라이선스: GPL-2.0-or-later. 전문은 /licenses/GPL-2.0.txt
+  FFmpeg에 x264, x265, libvpx, dav1d, LAME, Opus, libwebp 등을 함께 묶은 빌드이며, 수정 없이 그대로 씁니다.
+  소스와 빌드 방법: https://github.com/ffmpegwasm/ffmpeg.wasm/tree/v0.13.0
+  FFmpeg: https://ffmpeg.org
+  웹 버전에서만 씁니다. PC 버전은 사용자가 직접 설치한 ffmpeg를 실행합니다.
+
+ffmpeg.wasm (@ffmpeg/ffmpeg 0.13.0)
+  라이선스: MIT. Copyright (c) 2019 Jerome Wu
+  전문은 웹 버전의 /vendor/ffmpeg/LICENSE.txt
+  소스: https://github.com/ffmpegwasm/ffmpeg.wasm
+
+Mediabunny 1.66.8
+  라이선스: MPL-2.0. 수정 없이 그대로 씁니다.
+  전문은 웹 버전의 /vendor/mediabunny-LICENSE.txt
+  소스: https://github.com/Vanilagy/mediabunny
+
+Wanted Sans
+  라이선스: SIL Open Font License 1.1. 전문은 /WantedSans-OFL.txt
+  소스: https://github.com/wanteddev/wanted-sans

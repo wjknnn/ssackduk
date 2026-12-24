@@ -157,6 +157,8 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 9px 20px; margin: 18px
 dt { display: flex; gap: 4px; align-items: center; } dd { color: var(--dim); }
 kbd { font: inherit; font-size: 12px; min-width: 24px; padding: 2px 7px; text-align: center; border-radius: 4px; background: var(--raise); }
 dialog .btn { width: 100%; }
+.oss { display: block; width: fit-content; margin: 14px auto 0; color: var(--dim); font-size: 12px; text-underline-offset: 3px; }
+.oss:hover { color: var(--white); }
 
 @media (max-width: 1080px) { #volume { display: none; } #summary { display: none; } .file span, #captureBtn span { display: none; } }
 @media (max-width: 820px) {
