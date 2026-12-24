@@ -78,13 +78,14 @@ export class Timeline extends View {
     if (x < SIDE || x > this.w - SIDE) { this.glide = null; this.left = t * this.pps - this.w * (x < SIDE ? .8 : .15); this.bound(); }
   }
 
-  /** i번째 컷이 화면에 보이는 자리. 끌어서 옮기는 중이거나 화면 밖이면 null. */
-  spot(i: number): { left: number; right: number; top: number; bottom: number } | null {
+  /** i번째 컷이 화면에 보이는 자리. 끌어서 옮기는 중이거나 화면 밖이면 null. mid는 움직임이 끝났을 때의 가운데다. */
+  spot(i: number): { left: number; right: number; top: number; bottom: number; mid: number } | null {
     const c = this.S.clips[i], it = this.shown.find(p => p.s === c.s), { band } = this;
     if (!it || this.lifted) return null;
     const box = this.cv.getBoundingClientRect(), a = this.x(it.t), b = a + lengthOf(c) * this.pps;
     if (b < 2 || a > this.w - 2) return null;
-    return { left: box.left + Math.max(0, a), right: box.left + Math.min(this.w, b), top: box.top + band.y, bottom: box.top + band.wy + band.wh };
+    const goal = this.x(startOf(this.S.clips, i)), mid = (Math.max(0, goal) + Math.min(this.w, goal + b - a)) / 2;
+    return { mid: box.left + mid, left: box.left + Math.max(0, a), right: box.left + Math.min(this.w, b), top: box.top + band.y, bottom: box.top + band.wy + band.wh };
   }
 
   /* 조작 */

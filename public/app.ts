@@ -490,7 +490,7 @@ function popover(): void {
   const spot = S.open && S.sel !== null ? tl.spot(S.sel) : null, box = $('#source');
   for (const id of ['#source', '#veil', '#blocker']) $(id).hidden = !spot;
   if (!spot) return film.leave(source);
-  const { left, right, top, bottom } = spot, w = right - left, r = Math.min(5, w / 2), mid = (left + right) / 2;
+  const { left, right, top, bottom, mid } = spot, w = right - left, r = Math.min(5, w / 2);
   $('#veil').style.clipPath = `path(evenodd, "M0 0H${innerWidth}V${innerHeight}H0ZM${left + r} ${top}h${w - r * 2}a${r} ${r} 0 0 1 ${r} ${r}V${bottom - r}a${r} ${r} 0 0 1 ${-r} ${r}h${-(w - r * 2)}a${r} ${r} 0 0 1 ${-r} ${-r}V${top + r}a${r} ${r} 0 0 1 ${r} ${-r}Z")`;
   const x = clamp(mid - box.offsetWidth / 2, 16, Math.max(16, innerWidth - box.offsetWidth - 16));
   box.style.left = `${x}px`;
