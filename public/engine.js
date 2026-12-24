@@ -1,5 +1,5 @@
 // 로컬 엔진: 모든 처리를 이 PC의 서버(server.js)와 ffmpeg에 맡긴다.
-const LOST = '프로그램과 연결이 끊겼어요. cut.cmd를 다시 실행하세요.';
+const LOST = '프로그램과 연결이 끊겼어요. ssackduk.cmd를 다시 실행하세요.';
 
 async function api(url, body, method = 'POST') {
   const r = await fetch(url, method === 'GET' ? {} : { method, headers: { 'x-cut': '1' }, body: JSON.stringify(body || {}) }).catch(() => null);

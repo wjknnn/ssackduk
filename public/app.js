@@ -97,7 +97,7 @@ function load(m) {
   const back = saved?.id === m.id ? saved : null;
   Object.assign(S, { m, segs: back?.segs || [{ s: 0, e: m.duration, cut: false }], range: back?.range || null, t: 0, target: 'seg', undo: [], redo: [], stopAt: null, dest: null });
   document.body.classList.remove('empty');
-  document.title = `${m.name} - 컷`;
+  document.title = `${m.name} - ssackduk`;
   $('#name').textContent = m.name;
   $('#name').title = m.name;
   $('#meta').textContent = `${m.width}×${m.height}, ${+m.fps.toFixed(2)}fps, ${CODEC[m.vcodec] || m.vcodec.toUpperCase()}, ${bytes(m.size)}`;

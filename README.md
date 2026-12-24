@@ -1,4 +1,4 @@
-# 컷
+# ssackduk
 
 영상을 열고, 자르고, 내보내는 것만 하는 가벼운 편집기.
 
@@ -6,7 +6,7 @@
 
 | | 로컬 | 웹 |
 |---|---|---|
-| 실행 | `cut.cmd` 더블클릭 (또는 `npm start`) | Vercel 배포 주소 |
+| 실행 | `ssackduk.cmd` 더블클릭 (또는 `npm start`) | https://ssackduk.seungwoo.me |
 | 엔진 | `server.js` + PC에 설치된 ffmpeg | `web/engine.js` (WebCodecs + ffmpeg WebAssembly) |
 | 영상 위치 | 내 PC | 브라우저 안에서만 처리, 업로드 없음 |
 | 큰 파일, 특이한 포맷 | 빠름 | AVI, WMV, ProRes 등은 느리고 결과물 약 2GB까지 |

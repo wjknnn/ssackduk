@@ -1,4 +1,4 @@
-// 컷 서버: 파일 열기, 미리보기 준비, 썸네일/파형, 내보내기를 ffmpeg로 처리한다.
+// ssackduk 서버: 파일 열기, 미리보기 준비, 썸네일/파형, 내보내기를 ffmpeg로 처리한다.
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
