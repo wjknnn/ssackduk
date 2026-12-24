@@ -73,6 +73,8 @@ npm run build:web   # 웹 버전을 dist/에 만들기
 
 웹 버전을 직접 배포한다면 `vercel.json`처럼 COOP/COEP 헤더를 넣어야 여러 코어로 빠르게 변환합니다.
 
-## 오픈소스
+## 라이선스
 
-FFmpeg WebAssembly(GPL-2.0-or-later), ffmpeg.wasm(MIT), Mediabunny(MPL-2.0), Wanted Sans(OFL-1.1)를 씁니다. 자세한 내용은 [licenses](public/licenses/index.txt)에 있습니다.
+이 저장소의 코드는 [MIT](LICENSE) 라이선스입니다.
+
+함께 쓰는 오픈소스는 FFmpeg WebAssembly(GPL-2.0-or-later), ffmpeg.wasm(MIT), Mediabunny(MPL-2.0), Wanted Sans(OFL-1.1)이며, 각자의 라이선스를 따릅니다. 자세한 내용은 [licenses](public/licenses/index.txt)에 있습니다.
