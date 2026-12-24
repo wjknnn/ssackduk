@@ -5,18 +5,26 @@
   "description": "가벼운 영상 컷 편집기",
   "license": "MIT",
   "homepage": "https://ssackduk.seungwoo.me",
-  "repository": { "type": "git", "url": "git+https://github.com/wjknnn/ssackduk.git" },
-  "engines": { "node": ">=20" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wjknnn/ssackduk.git"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
   "type": "module",
   "scripts": {
-    "start": "node start.js",
-    "server": "node server.js",
-    "build:web": "node web/build.js"
+    "start": "node start.ts",
+    "server": "node server.ts",
+    "build:web": "node web/build.ts",
+    "check": "tsc"
   },
   "devDependencies": {
     "@ffmpeg/core": "0.13.0",
     "@ffmpeg/core-mt": "0.13.0",
     "@ffmpeg/ffmpeg": "0.13.0",
-    "mediabunny": "1.66.8"
+    "@types/node": "^24.19.5",
+    "mediabunny": "1.66.8",
+    "typescript": "^7.1.2"
   }
 }

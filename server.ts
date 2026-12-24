@@ -4,36 +4,57 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { planExport, FORMATS } from './encode.js';
-import { parseProbe, playPlan, proxyArgs, frameArgs, peakReader, peakArgs, sizeLimit, cleanName, even, TONEMAP } from './media.js';
+import { planExport, FORMATS } from './encode.ts';
+import { parseProbe, playPlan, proxyArgs, frameArgs, peakReader, peakArgs, sizeLimit, cleanName, even, TONEMAP } from './media.ts';
+import { toBrowser } from './strip.ts';
+import type { Caps, EngineEvent, ExportOptions, ExportRequest, Format, Job, Media, PlayPlan, Probe, Source, Span } from './types.ts';
+
+type Req = http.IncomingMessage;
+type Res = http.ServerResponse;
+/** 화면에 보내지 않는 것까지 담은 영상 */
+interface ServerMedia extends Media, Source {
+  thumbs: Map<string, Buffer>;
+  peaks: Promise<Buffer> | null;
+  proxy?: string;
+}
+interface ServerJob extends Job { kill?: () => void }
+interface Output { segs: Span[]; base: string }
+interface RunOptions {
+  onStdout?: (d: Buffer) => void;
+  onSpawn?: (p: ChildProcess) => void;
+  cwd?: string;
+  env?: Record<string, string>;
+}
 
 const PORT = Number(process.env.CUT_PORT || 4717);
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const TMP = path.join(os.tmpdir(), `cut-${PORT}`);
 const IDLE_EXIT_MS = 3 * 60_000;
 
-const media = new Map();
-const jobs = new Map();
-const clients = new Set();
-const children = new Set();
+const media = new Map<string, ServerMedia>();
+const jobs = new Map<string, ServerJob>();
+const clients = new Set<Res>();
+const children = new Set<ChildProcess>();
 
 class UserError extends Error {}
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const codeOf = (e: unknown): unknown => (e as { code?: unknown } | null)?.code;
 
 /* ---------- 프로세스 ---------- */
 
-function run(cmd, args, { onStdout, onSpawn, cwd, env } = {}) {
+function run(cmd: string, args: string[], { onStdout, onSpawn, cwd, env }: RunOptions = {}): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { windowsHide: true, cwd, env: env ? { ...process.env, ...env } : process.env });
     children.add(p);
     onSpawn?.(p);
-    const out = [];
+    const out: Buffer[] = [];
     let err = '';
-    p.stdout.on('data', d => (onStdout ? onStdout(d) : out.push(d)));
-    p.stderr.on('data', d => { err = (err + d).slice(-6000); });
+    p.stdout.on('data', (d: Buffer) => (onStdout ? onStdout(d) : out.push(d)));
+    p.stderr.on('data', (d: Buffer) => { err = (err + d).slice(-6000); });
     p.on('error', e => { children.delete(p); reject(e); });
     p.on('close', code => {
       children.delete(p);
@@ -44,17 +65,17 @@ function run(cmd, args, { onStdout, onSpawn, cwd, env } = {}) {
 }
 
 // ffmpeg를 돌리면서 0~1 진행률을 알려준다.
-function ffmpeg(args, { duration = 0, onProgress, onSpawn, cwd } = {}) {
+function ffmpeg(args: string[], { duration = 0, onProgress, onSpawn, cwd }: Omit<RunOptions, 'onStdout'> & { duration?: number; onProgress?: (p: number) => void } = {}): Promise<Buffer> {
   let buf = '';
   return run('ffmpeg', ['-hide_banner', '-v', 'error', '-nostdin', '-y', '-progress', 'pipe:1', ...args], {
     cwd, onSpawn,
     onStdout: d => {
       buf += d;
       const lines = buf.split('\n');
-      buf = lines.pop();
+      buf = lines.pop() ?? '';
       for (const l of lines) {
         const m = /^out_time_us=(\d+)/.exec(l);
-        if (m && duration) onProgress?.(Math.min(1, m[1] / 1e6 / duration));
+        if (m && duration) onProgress?.(Math.min(1, Number(m[1]) / 1e6 / duration));
       }
     },
   });
@@ -62,12 +83,12 @@ function ffmpeg(args, { duration = 0, onProgress, onSpawn, cwd } = {}) {
 
 /* ---------- 영상 정보 ---------- */
 
-async function probe(file) {
+async function probe(file: string): Promise<Probe> {
   let info;
   try {
-    info = JSON.parse(await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]));
+    info = JSON.parse((await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file])).toString('utf8'));
   } catch (e) {
-    if (e.code === 'ENOENT') throw new UserError('ffmpeg를 찾을 수 없어요. 터미널에서 winget install Gyan.FFmpeg 로 설치한 뒤 다시 실행하세요.');
+    if (codeOf(e) === 'ENOENT') throw new UserError('ffmpeg를 찾을 수 없어요. 터미널에서 winget install Gyan.FFmpeg 로 설치한 뒤 다시 실행하세요.');
     throw new UserError('영상으로 읽을 수 없는 파일이에요. 파일이 손상됐거나 영상이 아닐 수 있어요.');
   }
   const m = parseProbe(info);
@@ -75,7 +96,7 @@ async function probe(file) {
   return m;
 }
 
-async function openFile(file, { caps = {}, uploaded = false, name } = {}) {
+async function openFile(file: string, { caps = {}, uploaded = false, name }: { caps?: Caps; uploaded?: boolean; name?: string } = {}): Promise<ServerMedia> {
   const st = await fsp.stat(file).catch(() => null);
   if (!st?.isFile()) throw new UserError('파일을 찾을 수 없어요. 옮겨졌거나 이름이 바뀌지 않았는지 확인하세요.');
   const id = randomUUID().slice(0, 8);
@@ -90,7 +111,7 @@ async function openFile(file, { caps = {}, uploaded = false, name } = {}) {
     if (!info.duration) throw new UserError('영상 길이를 알 수 없는 파일이에요.');
   }
   const videos = path.join(os.homedir(), 'Videos');
-  const m = {
+  const m: ServerMedia = {
     id, src, name: name || path.basename(file), size: st.size,
     dir: uploaded ? (fs.existsSync(videos) ? videos : os.homedir()) : path.dirname(file),
     ...info, thumbs: new Map(), peaks: null,
@@ -102,14 +123,14 @@ async function openFile(file, { caps = {}, uploaded = false, name } = {}) {
   return m;
 }
 
-const publicMedia = m => {
-  const { thumbs, peaks, src, proxy, ...rest } = m;
+const publicMedia = (m: ServerMedia): Media => {
+  const { thumbs: _t, peaks: _p, src: _s, proxy: _x, ...rest } = m;
   return rest;
 };
 
 /* ---------- 미리보기 ---------- */
 
-async function makeProxy(m, plan) {
+async function makeProxy(m: ServerMedia, plan: PlayPlan): Promise<void> {
   const out = path.join(TMP, `${m.id}-${plan}.mp4`);
   m.play = { mode: 'proxy', ready: false, progress: 0, error: null };
   let last = 0;
@@ -118,39 +139,41 @@ async function makeProxy(m, plan) {
       duration: m.duration,
       onProgress: p => {
         m.play.progress = p;
-        if (Date.now() - last > 200) { last = Date.now(); emit('play', { id: m.id, play: m.play }); }
+        if (Date.now() - last > 200) { last = Date.now(); emit({ type: 'play', data: { id: m.id, play: m.play } }); }
       },
     });
     m.proxy = out;
     m.play = { mode: 'proxy', ready: true, progress: 1, error: null };
   } catch (e) {
     if (plan === 'remux') return makeProxy(m, 'encode');
-    console.error(e.message);
+    console.error(messageOf(e));
     m.play = { mode: 'proxy', ready: false, progress: 0, error: '미리보기를 만들지 못했어요. 파일 일부가 손상됐을 수 있어요.' };
   }
-  emit('play', { id: m.id, play: m.play });
+  emit({ type: 'play', data: { id: m.id, play: m.play } });
 }
 
 // 썸네일: 최근에 요청한 것부터 처리하고, 요청이 취소되면 건너뛴다.
-const thumbQueue = [];
+const thumbQueue: { dead: () => boolean; work: () => Promise<void> }[] = [];
 let thumbActive = 0;
 function pumpThumbs() {
-  while (thumbActive < 5 && thumbQueue.length) {
+  while (thumbActive < 5) {
     const job = thumbQueue.pop();
+    if (!job) break;
     if (job.dead()) continue;
     thumbActive++;
     job.work().finally(() => { thumbActive--; pumpThumbs(); });
   }
 }
 
-function thumb(m, t, h, exact, res) {
+function thumb(m: ServerMedia, t: number, h: number, exact: boolean, res: Res): void {
   const key = `${t.toFixed(3)}/${h}/${exact}`;
-  const send = buf => {
+  const send = (buf?: Buffer | null) => {
     if (res.destroyed) return;
     if (!buf?.length) { res.writeHead(404).end(); return; }
     res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=3600' }).end(buf);
   };
-  if (m.thumbs.has(key)) return send(m.thumbs.get(key));
+  const hit = m.thumbs.get(key);
+  if (hit) return send(hit);
   thumbQueue.push({
     dead: () => res.destroyed,
     work: async () => {
@@ -159,7 +182,7 @@ function thumb(m, t, h, exact, res) {
       const buf = await run('ffmpeg', ['-v', 'error', '-nostdin', ...(exact ? [] : ['-noaccurate_seek']), '-ss', t.toFixed(3), '-i', src,
         '-map', m.proxy ? '0:v:0' : `0:${m.vindex}`, '-frames:v', '1', '-vf', vf, '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1']).catch(() => null);
       if (buf?.length) {
-        if (m.thumbs.size > 1500) m.thumbs.delete(m.thumbs.keys().next().value);
+        if (m.thumbs.size > 1500) for (const old of m.thumbs.keys()) { m.thumbs.delete(old); break; }
         m.thumbs.set(key, buf);
       }
       send(buf);
@@ -169,10 +192,10 @@ function thumb(m, t, h, exact, res) {
 }
 
 // 파형: 1초에 100칸, 칸마다 최대 음량(0~255)
-function peaks(m) {
+function peaks(m: ServerMedia): Promise<Buffer> {
   m.peaks ??= (async () => {
     const reader = peakReader();
-    let carry = null;
+    let carry: Buffer | null = null;
     await run('ffmpeg', ['-v', 'error', '-nostdin', ...peakArgs(m, 'pipe:1')], {
       onStdout: d => {
         if (carry) { d = Buffer.concat([carry, d]); carry = null; }
@@ -188,51 +211,52 @@ function peaks(m) {
 
 /* ---------- 내보내기 ---------- */
 
-const queue = [];
+const queue: { job: ServerJob; m: ServerMedia; opt: ExportOptions; outs: Output[]; dir: string }[] = [];
 let running = false;
 
-const freePath = (dir, base, ext) => {
+const freePath = (dir: string, base: string, ext: string): string => {
   for (let i = 0; ; i++) {
     const p = path.join(dir, `${base}${i ? ` (${i})` : ''}.${ext}`);
     if (!fs.existsSync(p)) return p;
   }
 };
 
-function addJob(body) {
-  const m = getMedia(body.media);
-  const opt = body.options || {};
-  if (!FORMATS[opt.format]) throw new UserError('지원하지 않는 형식이에요.');
+// 요청 내용은 믿을 수 없으니 쓰기 전에 하나씩 확인한다.
+function addJob(body: Partial<ExportRequest> & { media?: string }): Job {
+  const m = getMedia(String(body.media));
+  const opt = body.options;
+  if (!opt || !FORMATS[opt.format]) throw new UserError('지원하지 않는 형식이에요.');
   const segs = (body.segments || [])
-    .map(([s, e]) => [Math.max(0, Number(s)), Math.min(m.duration, Number(e))])
+    .map(([s, e]): Span => [Math.max(0, Number(s)), Math.min(m.duration, Number(e))])
     .filter(([s, e]) => e - s > 0.001);
   if (!segs.length) throw new UserError('내보낼 부분이 없어요. 남겨둔 조각이 있는지 확인하세요.');
   const name = cleanName(body.name);
   const dir = String(body.dir || m.dir);
   if (!fs.existsSync(dir)) throw new UserError('저장할 폴더를 찾을 수 없어요. 저장 위치를 다시 골라주세요.');
-  const outs = body.separate && segs.length > 1
+  const outs: Output[] = body.separate && segs.length > 1
     ? segs.map((s, i) => ({ segs: [s], base: `${name}-${i + 1}` }))
     : [{ segs, base: name }];
-  const job = { id: randomUUID().slice(0, 8), name: `${name}.${FORMATS[opt.format].ext}`, count: outs.length, status: 'wait', progress: 0, files: [], size: 0, error: null };
+  const job: ServerJob = { id: randomUUID().slice(0, 8), name: `${name}.${FORMATS[opt.format].ext}`, count: outs.length, status: 'wait', progress: 0, files: [], size: 0, error: null };
   // 옵션 문제는 시작하기 전에 바로 알려준다.
-  try { for (const o of outs) planExport(m, o.segs, opt, 'check'); } catch (e) { throw new UserError(e.message); }
+  try { for (const o of outs) planExport(m, o.segs, opt, 'check'); } catch (e) { throw new UserError(messageOf(e)); }
   jobs.set(job.id, job);
   queue.push({ job, m, opt, outs, dir });
-  emit('job', job);
+  emitJob(job);
   pumpJobs();
   return job;
 }
 
-async function pumpJobs() {
+async function pumpJobs(): Promise<void> {
   if (running) return;
   running = true;
-  while (queue.length) {
-    const { job, m, opt, outs, dir } = queue.shift();
+  for (let next = queue.shift(); next; next = queue.shift()) {
+    const { job, m, opt, outs, dir } = next;
     if (job.status === 'cancel') continue;
     job.status = 'run';
-    emit('job', job);
+    emitJob(job);
     const work = await fsp.mkdtemp(path.join(TMP, 'job-'));
     const total = outs.reduce((a, o) => a + o.segs.reduce((b, [s, e]) => b + e - s, 0), 0);
-    let done = 0, last = 0, part = null;
+    let done = 0, last = 0, part: string | null = null;
     try {
       for (const o of outs) {
         const ext = FORMATS[opt.format].ext;
@@ -247,13 +271,13 @@ async function pumpJobs() {
             for (const [f, text] of Object.entries(step.files || {})) await fsp.writeFile(path.join(work, f), text);
             await ffmpeg(step.args, {
               cwd: work, duration: step.duration,
-              onSpawn: p => { job.kill = () => p.kill(); if (job.status === 'cancel') p.kill(); },
+              onSpawn: p => { job.kill = () => p.kill(); if (cancelled(job)) p.kill(); },
               onProgress: p => {
                 job.progress = (done + len * (i + p) / steps.length) / total;
-                if (Date.now() - last > 150) { last = Date.now(); emit('job', job); }
+                if (Date.now() - last > 150) { last = Date.now(); emitJob(job); }
               },
             });
-            if (job.status === 'cancel') throw new Error('cancel');
+            if (cancelled(job)) throw new Error('cancel');
           }
           const got = (await fsp.stat(part)).size;
           if (got <= limit) break;
@@ -273,18 +297,19 @@ async function pumpJobs() {
       job.name = path.basename(job.files[0]);
     } catch (e) {
       if (part) await fsp.rm(part, { force: true }).catch(() => {});
-      if (job.status !== 'cancel') {
-        console.error(e.message);
+      const why = messageOf(e);
+      if (!cancelled(job)) {
+        console.error(why);
         job.status = 'fail';
-        job.error = /No space left/i.test(e.message) ? '디스크 공간이 부족해요. 공간을 비우거나 다른 위치에 저장하세요.'
-          : /Permission denied/i.test(e.message) ? '이 폴더에는 저장할 수 없어요. 다른 위치를 골라주세요.'
+        job.error = /No space left/i.test(why) ? '디스크 공간이 부족해요. 공간을 비우거나 다른 위치에 저장하세요.'
+          : /Permission denied/i.test(why) ? '이 폴더에는 저장할 수 없어요. 다른 위치를 골라주세요.'
           : FORMATS[opt.format].codecs && opt.codec === 'copy' ? '이 영상은 원본 그대로 저장할 수 없어요. 코덱을 H.264로 바꿔보세요.'
-          : `인코딩 중에 멈췄어요. ${e.message.split('\n')[0].slice(0, 160)}`;
+          : `인코딩 중에 멈췄어요. ${why.split('\n')[0].slice(0, 160)}`;
       }
     }
     delete job.kill;
     await fsp.rm(work, { recursive: true, force: true }).catch(() => {});
-    emit('job', job);
+    emitJob(job);
   }
   running = false;
 }
@@ -298,7 +323,7 @@ $o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true;ShowInTaskbar=
 $o.Show();$o.Activate()
 `;
 let dialogOpen = false;
-async function dialog(script, env) {
+async function dialog(script: string, env: Record<string, string>): Promise<string> {
   if (process.platform !== 'win32') throw new UserError('이 기능은 Windows에서만 쓸 수 있어요. 파일을 창에 끌어다 놓으세요.');
   if (dialogOpen) throw new UserError('이미 파일 창이 열려 있어요. 작업 표시줄을 확인하세요.');
   dialogOpen = true;
@@ -310,32 +335,36 @@ const EXT = ['mp4', 'mov', 'mkv', 'webm', 'avi', 'wmv', 'flv', 'm4v', 'mpg', 'mp
 const pickOpen = () => dialog(`$d=New-Object System.Windows.Forms.OpenFileDialog
 $d.Title='영상 열기';$d.Filter=$env:CUT_FILTER
 if($d.ShowDialog($o) -eq 'OK'){[Console]::Write($d.FileName)}`, { CUT_FILTER: `영상|${EXT.map(e => '*.' + e).join(';')}|모든 파일|*.*` });
-const pickSave = (dir, name, ext) => dialog(`$d=New-Object System.Windows.Forms.SaveFileDialog
+const pickSave = (dir: string, name: string, ext: string) => dialog(`$d=New-Object System.Windows.Forms.SaveFileDialog
 $d.Title='저장 위치';$d.OverwritePrompt=$false;$d.InitialDirectory=$env:CUT_DIR;$d.FileName=$env:CUT_NAME
 $d.Filter=$env:CUT_EXT.ToUpper()+'|*.'+$env:CUT_EXT
 if($d.ShowDialog($o) -eq 'OK'){[Console]::Write($d.FileName)}`, { CUT_DIR: dir, CUT_NAME: name, CUT_EXT: ext });
 
 /* ---------- HTTP ---------- */
 
-function emit(type, data) {
-  const { kill, ...clean } = data;
-  const line = `data: ${JSON.stringify({ type, data: clean })}\n\n`;
-  for (const c of clients) c.write(line);
+const line = (e: EngineEvent): string => `data: ${JSON.stringify(e)}\n\n`;
+function emit(e: EngineEvent): void {
+  const text = line(e);
+  for (const c of clients) c.write(text);
 }
-const getMedia = id => { const m = media.get(id); if (!m) throw new UserError('영상을 다시 열어주세요.'); return m; };
-const json = (res, data, code = 200) => { if (!res.destroyed) res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(data)); };
-async function readJson(req) {
+const publicJob = ({ kill: _k, ...job }: ServerJob): Job => job;
+const emitJob = (job: ServerJob) => emit({ type: 'job', data: publicJob(job) });
+// 기다리는 동안 다른 요청이 상태를 바꿀 수 있어 매번 새로 읽는다.
+const cancelled = (job: ServerJob): boolean => job.status === 'cancel';
+const getMedia = (id: string): ServerMedia => { const m = media.get(id); if (!m) throw new UserError('영상을 다시 열어주세요.'); return m; };
+const json = (res: Res, data: unknown, code = 200): void => { if (!res.destroyed) res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(data)); };
+async function readJson<T>(req: Req): Promise<Partial<T>> {
   let s = '';
   for await (const c of req) { s += c; if (s.length > 2e6) throw new UserError('요청이 너무 커요.'); }
   return s ? JSON.parse(s) : {};
 }
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm' };
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm' };
 
-async function sendFile(req, res, file, headers = {}) {
+async function sendFile(req: Req, res: Res, file: string, headers: http.OutgoingHttpHeaders = {}): Promise<void> {
   const st = await fsp.stat(file).catch(() => null);
   if (!st?.isFile()) { res.writeHead(404).end(); return; }
-  const h = { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'accept-ranges': 'bytes', ...headers };
+  const h: http.OutgoingHttpHeaders = { 'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'accept-ranges': 'bytes', ...headers };
   let start = 0, end = st.size - 1, code = 200;
   const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   if (r && (r[1] || r[2])) {
@@ -351,18 +380,33 @@ async function sendFile(req, res, file, headers = {}) {
   await pipeline(fs.createReadStream(file, { start, end }), res).catch(() => {});
 }
 
-async function route(req, res) {
-  const host = req.headers.host;
+// 화면 코드는 TypeScript라서 보낼 때 타입을 지운다. 파일이 바뀌면 다시 만든다.
+const SCRIPTS: Record<string, string> = {
+  '/app.js': path.join(PUBLIC, 'app.ts'),
+  '/engine.js': path.join(PUBLIC, 'engine.ts'),
+  '/timeline.js': path.join(PUBLIC, 'timeline.ts'),
+};
+const scripts = new Map<string, { at: number; code: string }>();
+async function sendScript(res: Res, file: string): Promise<void> {
+  const at = (await fsp.stat(file)).mtimeMs;
+  let hit = scripts.get(file);
+  if (hit?.at !== at) scripts.set(file, hit = { at, code: toBrowser(await fsp.readFile(file, 'utf8')) });
+  res.writeHead(200, { 'content-type': MIME['.js'], 'cache-control': 'no-cache' }).end(hit.code);
+}
+
+async function route(req: Req, res: Res): Promise<void> {
+  const host = req.headers.host || '';
   // 다른 웹사이트가 이 서버를 몰래 부르지 못하게 막는다.
   if (![`localhost:${PORT}`, `127.0.0.1:${PORT}`].includes(host)) { res.writeHead(403).end(); return; }
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin && req.headers.origin !== `http://${host}`) { res.writeHead(403).end(); return; }
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['x-cut'] !== '1') { res.writeHead(403).end(); return; }
 
-  const url = new URL(req.url, `http://${host}`);
+  const url = new URL(req.url || '/', `http://${host}`);
   const p = url.pathname, q = url.searchParams;
   const key = `${req.method} ${p}`;
 
   if (!p.startsWith('/api/')) {
+    if (Object.hasOwn(SCRIPTS, p)) return sendScript(res, SCRIPTS[p]);
     const file = path.join(PUBLIC, p === '/' ? 'index.html' : path.normalize(decodeURIComponent(p)));
     if (!file.startsWith(PUBLIC + path.sep)) { res.writeHead(404).end(); return; }
     return sendFile(req, res, file, { 'cache-control': p.endsWith('.woff2') ? 'max-age=31536000' : 'no-cache' });
@@ -370,18 +414,18 @@ async function route(req, res) {
   if (key === 'GET /api/health') return json(res, { app: 'cut' });
   if (key === 'GET /api/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
-    res.write(`data: ${JSON.stringify({ type: 'jobs', data: [...jobs.values()].map(({ kill, ...j }) => j) })}\n\n`);
+    res.write(line({ type: 'jobs', data: [...jobs.values()].map(publicJob) }));
     clients.add(res);
     res.on('close', () => clients.delete(res));
     return;
   }
   if (key === 'POST /api/pick') {
-    const { caps } = await readJson(req);
+    const { caps } = await readJson<{ caps: Caps }>(req);
     const file = await pickOpen();
     return json(res, file ? publicMedia(await openFile(file, { caps })) : null);
   }
   if (key === 'POST /api/open') {
-    const { path: file, caps } = await readJson(req);
+    const { path: file, caps } = await readJson<{ path: string; caps: Caps }>(req);
     return json(res, publicMedia(await openFile(String(file), { caps })));
   }
   if (key === 'PUT /api/upload') {
@@ -390,23 +434,23 @@ async function route(req, res) {
     try { await pipeline(req, fs.createWriteStream(file)); }
     catch (e) {
       await fsp.rm(file, { force: true });
-      throw e.code === 'ENOSPC' ? new UserError('디스크 공간이 부족해요. 끌어다 놓는 대신 ‘파일 고르기’로 열면 복사하지 않아요.') : e;
+      throw codeOf(e) === 'ENOSPC' ? new UserError('디스크 공간이 부족해요. 끌어다 놓는 대신 ‘파일 고르기’로 열면 복사하지 않아요.') : e;
     }
     try { return json(res, publicMedia(await openFile(file, { uploaded: true, name, caps: JSON.parse(q.get('caps') || '{}') }))); }
     catch (e) { await fsp.rm(file, { force: true }); throw e; }
   }
   if (key === 'POST /api/pick-save') {
-    const b = await readJson(req);
-    const file = await pickSave(String(b.dir), String(b.name), FORMATS[b.format]?.ext || 'mp4');
+    const b = await readJson<{ dir: string; name: string; format: Format }>(req);
+    const file = await pickSave(String(b.dir), String(b.name), (b.format && FORMATS[b.format]?.ext) || 'mp4');
     return json(res, file ? { dir: path.dirname(file), name: path.basename(file, path.extname(file)) } : null);
   }
-  if (key === 'POST /api/export') return json(res, addJob(await readJson(req)));
+  if (key === 'POST /api/export') return json(res, addJob(await readJson<ExportRequest & { media: string }>(req)));
 
   let m = /^\/api\/jobs\/(\w+)\/(cancel|reveal)$/.exec(p);
   if (m && req.method === 'POST') {
     const job = jobs.get(m[1]);
     if (!job) throw new UserError('작업을 찾을 수 없어요.');
-    if (m[2] === 'cancel' && ['wait', 'run'].includes(job.status)) { job.status = 'cancel'; job.kill?.(); emit('job', job); }
+    if (m[2] === 'cancel' && ['wait', 'run'].includes(job.status)) { job.status = 'cancel'; job.kill?.(); emitJob(job); }
     if (m[2] === 'reveal' && job.files[0]) {
       if (!fs.existsSync(job.files[0])) throw new UserError('파일이 그 위치에 없어요. 옮겼거나 지운 것 같아요.');
       spawn('explorer.exe', [`/select,"${job.files[0]}"`], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
@@ -424,7 +468,7 @@ async function route(req, res) {
     }
     if (m[2] === 'frame') {
       const t = Math.max(0, Math.min(item.duration, Number(q.get('t')) || 0));
-      let buf;
+      let buf: Buffer = Buffer.alloc(0);
       // 소리가 더 긴 영상의 끝처럼 프레임이 없는 위치면 조금씩 앞으로 가며 찾는다.
       for (const back of [0, 1 / item.fps, 2 / item.fps, 3 / item.fps, 0.2, 0.5, 2]) {
         buf = await run('ffmpeg', ['-v', 'error', '-nostdin', ...frameArgs(item, Math.max(0, t - back), 'pipe:1')]);

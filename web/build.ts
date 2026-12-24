@@ -2,18 +2,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { toBrowser } from '../strip.ts';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const at = (...p) => path.join(root, ...p);
-const dist = at('dist'), mod = p => at('node_modules', p);
-const copy = (from, to) => fs.cpSync(from, path.join(dist, to), { recursive: true });
+const at = (...p: string[]) => path.join(root, ...p);
+const dist = at('dist'), mod = (p: string) => at('node_modules', p);
+const copy = (from: string, to: string) => fs.cpSync(from, path.join(dist, to), { recursive: true });
+const compile = (from: string) => fs.writeFileSync(path.join(dist, path.basename(from).replace(/\.ts$/, '.js')), toBrowser(fs.readFileSync(from, 'utf8')));
 
 fs.rmSync(dist, { recursive: true, force: true });
-copy(at('public'), '.');
-for (const f of ['engine.js', 'ffmpeg.js']) copy(at('web', f), f);
-for (const f of ['encode.js', 'media.js']) {
-  fs.writeFileSync(path.join(dist, f), fs.readFileSync(at(f), 'utf8').replaceAll("from './", "from '/"));
-}
+fs.cpSync(at('public'), dist, { recursive: true, filter: f => !f.endsWith('.ts') });
+for (const f of ['public/app.ts', 'public/timeline.ts', 'web/engine.ts', 'web/ffmpeg.ts', 'encode.ts', 'media.ts']) compile(at(f));
 copy(mod('mediabunny/dist/bundles/mediabunny.min.mjs'), 'vendor/mediabunny.js');
 copy(mod('mediabunny/LICENSE'), 'vendor/mediabunny-LICENSE.txt');
 fs.mkdirSync(path.join(dist, 'vendor/ffmpeg'), { recursive: true });
