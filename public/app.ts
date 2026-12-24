@@ -235,14 +235,49 @@ function playedTo(): number {
   const c = S.clips[at];
   return wanted !== null || video.seeking ? S.t : E.startOf(S.clips, at) + clamp(video.currentTime - c.s, 0, E.lengthOf(c));
 }
-video.addEventListener('play', () => { $('#playIcon').setAttribute('href', '#i-pause'); $('#fullIcon').setAttribute('href', '#i-pause'); awake(); requestAnimationFrame(tick); });
+video.addEventListener('play', () => { $('#playIcon').setAttribute('href', '#i-pause'); $('#fullIcon').setAttribute('href', '#i-pause'); awake(); startWatch(); requestAnimationFrame(tick); });
 video.addEventListener('pause', () => { $('#playIcon').setAttribute('href', '#i-play'); $('#fullIcon').setAttribute('href', '#i-play'); awake(); });
+
+// 다른 곳으로 건너뛰는 동안 마지막 장면을 덮어 둔다. 브라우저가 미리 준비한 뒤쪽 장면(지운 부분)이 잠깐 보이는 걸 막는다.
+let holding = 0;
+function hold(): void {
+  const { hdr } = media();
+  // HDR은 캔버스에 옮기면 색이 달라져서 오히려 깜빡인다.
+  if (hdr || video.readyState < 2) return;
+  still.dataset.key = '';
+  if (still.width !== video.videoWidth || still.height !== video.videoHeight) { still.width = video.videoWidth; still.height = video.videoHeight; }
+  still.getContext('2d')!.drawImage(video, 0, 0);
+  still.hidden = false;
+  const id = ++holding, done = () => { if (id === holding && S.m?.play.ready) still.hidden = true; };
+  video.addEventListener('seeked', () => { video.requestVideoFrameCallback?.(done); setTimeout(done, 120); }, { once: true });
+  setTimeout(done, 1500);
+}
+
+// 실제로 화면에 뜬 프레임을 보고, 컷의 마지막 프레임이면 바로 넘어간다. 재생 시계는 화면보다 늦어서 그것만 보면 다음 장면이 스친다.
+let watching = false;
+function watch(_: number, { mediaTime }: { mediaTime: number }): void {
+  watching = false;
+  if (video.paused || !S.m) return;
+  if (!video.seeking && wanted === null) {
+    const c = S.clips[at], from = E.startOf(S.clips, at), end = S.stopAt ?? total(), out = Math.min(c.e, c.s + end - from);
+    if (mediaTime > c.s - frame() && mediaTime < c.e && mediaTime + frame() * 1.5 > out) {
+      if (at === S.clips.length - 1 || out < c.e - 1e-4 || end <= from + E.lengthOf(c) + 1e-4) return finish(end);
+      if (Math.abs(S.clips[at + 1].s - c.e) > 1e-4) nextClip();
+    }
+  }
+  startWatch();
+}
+function startWatch(): void {
+  if (watching || !video.requestVideoFrameCallback) return;
+  watching = true;
+  video.requestVideoFrameCallback(watch);
+}
 
 function tick(): void {
   if (video.paused || !S.m) return;
   if (!video.seeking && wanted === null) {
-    // 컷의 마지막 프레임이 뜨자마자 넘어간다. 옮기는 동안 그 프레임이 화면에 남아 있어서, 뒤의 지운 장면이 스치지 않는다.
-    const c = S.clips[at], lead = frame() * .9, end = S.stopAt ?? total();
+    // 보통은 watch가 먼저 넘긴다. 여기서는 놓친 경우와 원본에서 이어지는 컷을 처리한다.
+    const c = S.clips[at], lead = frame() * .5, end = S.stopAt ?? total();
     S.t = playedTo();
     if (S.t + lead >= end) return finish(end);
     if (video.currentTime + lead >= c.e) nextClip();
@@ -251,12 +286,12 @@ function tick(): void {
   }
   requestAnimationFrame(tick);
 }
-function finish(end: number): void { video.pause(); S.stopAt = null; seek(end >= total() - 1e-3 ? end : snap(end)); }
+function finish(end: number): void { hold(); video.pause(); S.stopAt = null; seek(end >= total() - 1e-3 ? end : snap(end)); }
 // 다음 컷으로 넘어간다. 원본에서도 이어지는 컷이면 끊지 않고 계속 튼다.
 function nextClip(): void {
   const c = S.clips[at++], next = S.clips[at];
   S.t = E.startOf(S.clips, at);
-  if (Math.abs(next.s - c.e) > 1e-4) { wanted = next.s; flushSeek(); }
+  if (Math.abs(next.s - c.e) > 1e-4) { hold(); wanted = next.s; flushSeek(); }
 }
 // 원본의 맨 끝이 편집본에서는 중간일 수 있다.
 video.addEventListener('ended', () => {
